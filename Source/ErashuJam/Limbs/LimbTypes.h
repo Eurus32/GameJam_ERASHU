@@ -9,7 +9,7 @@ class USkeletalMesh;
 class UTexture2D;
 
 UENUM(BlueprintType)
-enum class ELimbType : uint8 { Arm, Leg, Head, Torso };
+enum class ELimbType : uint8 { Arm, Leg, Head, Torso, Wing, DragonWing };
 
 UENUM(BlueprintType)
 enum class ELimbRarity : uint8 { Common, Uncommon, Rare, Epic, Legendary };

@@ -14,6 +14,10 @@ Uzuv prototipini denemek için `/Game/TopDown/Lvl_TopDown` haritasında Play'e b
 
 ## XP ve istatistik bağlantısı
 
+Beş yuva ilk kez dolduğunda gövde ikinci forma geçer ve takılı parçalar korunur. Tam dolu bir gövdede sonraki uzuv kartı, farklı bir uzvun yerine takılabilir. Beş kol, geliştirme ekranındaki ayrı birleşim seçeneğiyle tek kanada dönüşür. Bir kanat dört kolluk yer bıraktığı için ikinci kanadın beşinci kolu o ekranın kol ödülünden karşılanır. İki kanat sonraki geliştirmede bir Ejder Kanadına birleştirilebilir. Birleşim o geliştirme hakkını kullanır.
+
+**Q** yerdeyken kanat hamlesini tetikler. Tek kanat kısa bir süzülme, iki kanat daha yüksek bir sıçrayış, Ejder Kanadı daha güçlü bir hamle sağlar. Hamle değerleri, bekleme süresi, kanat modelleri ve evrilmiş gövde modeli **LimbManager → Evolution** altında düzenlenebilir.
+
 1. Mevcut Level Up event'inden oyuncu Pawn'ındaki `Begin Limb Upgrade` fonksiyonunu çağırın. Dönüş değeri oturumun açılıp açılmadığını belirtir. XP sistemi arka arkaya ödül veriyorsa bekleyen ödülleri kendi kuyruğunda tutabilir.
 2. `On Upgrade Finished` olayını dinleyin. `Placed` başarılı yerleştirmeyi, `Limb Id` seçilen uzvun katalog kimliğini bildirir. İptalde `Placed` false döner.
 3. Sağlık ve savaş sistemlerinde `On Stats Changed` veya `Get Limb Modifiers` üzerinden toplam ek değerleri kullanın. Verilen değerler mevcut toplam bonuslardır ve her olayda yeniden toplanmamalıdır. Takma ve sökme işlemleri aynı olayı tetikler.

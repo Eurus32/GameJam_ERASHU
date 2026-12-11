@@ -19,6 +19,10 @@ class SWidget;
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FLimbStatsChanged, FLimbStats, Modifiers);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FLimbUpgradeFinished, bool, bPlaced, FName, LimbId);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FLimbUpgradeChanged);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FLimbFormEvolved, int32, FormLevel);
+
+UENUM(BlueprintType)
+enum class ELimbFusion : uint8 { None, Wing, DragonWing };
 
 USTRUCT()
 struct FAttachedLimb
@@ -64,9 +68,34 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|UI")
     TSubclassOf<ULimbUpgradeWidget> UpgradeWidgetClass;
 
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Evolution")
+    TObjectPtr<UStaticMesh> EvolvedTorsoMesh;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Evolution")
+    FLimbData WingResult;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Evolution")
+    FLimbData DragonWingResult;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Evolution")
+    bool bBindWingAbility = true;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Evolution")
+    FVector2D GlideLaunch = FVector2D(560, 285);
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Evolution")
+    FVector2D WingLaunch = FVector2D(720, 420);
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Evolution")
+    FVector2D DragonWingLaunch = FVector2D(920, 520);
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Evolution", meta=(ClampMin="0"))
+    float WingCooldown = 2.5f;
+
     UPROPERTY(BlueprintAssignable, Category="Limb") FLimbStatsChanged OnStatsChanged;
     UPROPERTY(BlueprintAssignable, Category="Limb") FLimbUpgradeFinished OnUpgradeFinished;
     UPROPERTY(BlueprintAssignable, Category="Limb") FLimbUpgradeChanged OnUpgradeChanged;
+    UPROPERTY(BlueprintAssignable, Category="Limb|Evolution") FLimbFormEvolved OnFormEvolved;
 
     UFUNCTION(BlueprintCallable, Category="Limb") bool BeginLimbUpgrade();
     UFUNCTION(BlueprintCallable, Category="Limb") TArray<FLimbData> GenerateLimbOptions() const;
@@ -81,7 +110,14 @@ public:
     UFUNCTION(BlueprintCallable, Category="Limb") bool UnregisterSlot(FName SlotId);
     UFUNCTION(BlueprintCallable, Category="Limb") void RecalculateCharacterStats();
     UFUNCTION(BlueprintPure, Category="Limb") bool CanAttachLimb(const FLimbData& Data, FName SlotId) const;
+    UFUNCTION(BlueprintPure, Category="Limb") bool CanPlaceUpgradeAt(const FLimbData& Data, FName SlotId) const;
+    UFUNCTION(BlueprintPure, Category="Limb|Evolution") ELimbFusion GetAvailableFusion() const;
+    UFUNCTION(BlueprintCallable, Category="Limb|Evolution") bool ConfirmFusion();
+    UFUNCTION(BlueprintCallable, Category="Limb|Evolution") bool ActivateWingAbility();
+    UFUNCTION(BlueprintPure, Category="Limb|Evolution") int32 GetFormLevel() const { return FormLevel; }
+    UFUNCTION(BlueprintPure, Category="Limb|Evolution") int32 CountMountedType(ELimbType Type) const;
     UFUNCTION(BlueprintPure, Category="Limb") TArray<ULimbSlotComponent*> GetAvailableSlots(const FLimbData& Data) const;
+    UFUNCTION(BlueprintPure, Category="Limb") TArray<ULimbSlotComponent*> GetUpgradeSlots(const FLimbData& Data) const;
     UFUNCTION(BlueprintPure, Category="Limb") TArray<ULimbSlotComponent*> GetSlots() const;
     UFUNCTION(BlueprintPure, Category="Limb") bool IsSlotOccupied(FName SlotId) const;
     UFUNCTION(BlueprintPure, Category="Limb") FLimbStats GetLimbModifiers() const { return CurrentModifiers; }
@@ -100,17 +136,20 @@ private:
     UPROPERTY() TArray<FLimbData> Options;
     UPROPERTY() TObjectPtr<UMeshComponent> PreviewMesh;
     UPROPERTY() TObjectPtr<ULimbUpgradeWidget> UpgradeWidget;
-    UPROPERTY() TObjectPtr<UInputComponent> DebugInput;
+    UPROPERTY() TObjectPtr<UInputComponent> LimbInput;
     UPROPERTY() TObjectPtr<UMeshComponent> PrototypeTorso;
     UPROPERTY() TArray<TObjectPtr<ULimbSlotComponent>> PrototypeSlots;
     TWeakObjectPtr<USkeletalMeshComponent> HiddenCharacterMesh;
     TWeakObjectPtr<APlayerController> UpgradeController;
-    TWeakObjectPtr<APlayerController> DebugController;
+    TWeakObjectPtr<APlayerController> InputController;
     TWeakPtr<SWidget> PreviousFocus;
     FLimbStats CurrentModifiers;
     float AppliedSpeedBonus = 0.f;
     int32 SelectedOption = INDEX_NONE;
     FName PreviewSlot;
+    TWeakObjectPtr<UMeshComponent> HiddenPreviewOccupant;
+    int32 FormLevel = 1;
+    double WingAbilityReadyAt = 0.0;
     bool bOwnsPause = false;
     bool bUpgradeOpen = false;
     bool bHadMouseCursor = false;
@@ -121,7 +160,11 @@ private:
 
     UFUNCTION() void HandleControllerChanged(APawn* Pawn, AController* OldController, AController* NewController);
     void TriggerPrototypeUpgrade();
-    void SetDebugController(APlayerController* Controller);
+    void SetInputController(APlayerController* Controller);
+    void TriggerWingAbility();
+    void CheckFormEvolution();
+    bool IsBodyComplete() const;
+    bool IsCompatible(const FLimbData& Data, FName SlotId) const;
     APlayerController* GetLocalController() const;
     void ClearPreview();
     void FinishUpgrade(bool bPlaced, FName LimbId, bool bNotify = true);

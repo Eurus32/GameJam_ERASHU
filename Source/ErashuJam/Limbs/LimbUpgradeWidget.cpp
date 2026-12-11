@@ -66,6 +66,8 @@ FText LimbTypeName(ELimbType Type)
         case ELimbType::Leg: return LOCTEXT("Leg", "Bacak");
         case ELimbType::Head: return LOCTEXT("Head", "Kafa");
         case ELimbType::Torso: return LOCTEXT("Torso", "Gövde");
+        case ELimbType::Wing: return LOCTEXT("Wing", "Kanat");
+        case ELimbType::DragonWing: return LOCTEXT("DragonWing", "Ejder Kanadı");
     }
     return FText::GetEmpty();
 }
@@ -217,7 +219,9 @@ void ULimbUpgradeWidget::Refresh()
 void ULimbUpgradeWidget::ShowCards()
 {
     UVerticalBox* Body = WidgetTree->ConstructWidget<UVerticalBox>();
-    Body->AddChildToVerticalBox(MakeText(WidgetTree, LOCTEXT("Choose", "Bir uzuv seç"), 28));
+    Body->AddChildToVerticalBox(MakeText(WidgetTree, Manager->GetFormLevel() > 1
+        ? LOCTEXT("EvolvedChoose", "Evrilmiş form · Geliştirme")
+        : LOCTEXT("Choose", "Bir uzuv seç"), 28));
     UHorizontalBox* Cards = WidgetTree->ConstructWidget<UHorizontalBox>();
     Body->AddChildToVerticalBox(Cards)->SetPadding(FMargin(0, 16, 0, 16));
 
@@ -238,12 +242,29 @@ void ULimbUpgradeWidget::ShowCards()
         {
             Manager->SelectLimb(Index);
         });
-        Pick->SetIsEnabled(!Manager->GetAvailableSlots(Data).IsEmpty());
+        Pick->SetIsEnabled(!Manager->GetUpgradeSlots(Data).IsEmpty());
         Card->AddChildToVerticalBox(Pick)->SetPadding(FMargin(0, 12, 0, 0));
         USizeBox* Width = WidgetTree->ConstructWidget<USizeBox>();
         Width->SetWidthOverride(202.f);
         Width->AddChild(MakePanel(WidgetTree, Card, FMargin(14), FLinearColor(.07f, .11f, .14f)));
         Cards->AddChild(Width);
+    }
+
+    if (const ELimbFusion Fusion = Manager->GetAvailableFusion(); Fusion != ELimbFusion::None)
+    {
+        const FText Label = Fusion == ELimbFusion::DragonWing
+            ? LOCTEXT("FuseDragonWing", "2 kanadı Ejder Kanadına dönüştür")
+            : Manager->CountMountedType(ELimbType::Arm) == 5
+                ? LOCTEXT("FuseWing", "5 kolu kanada dönüştür")
+                : LOCTEXT("FuseSecondWing", "4 takılı kol + yeni kol ödülü ile ikinci kanadı oluştur");
+        Body->AddChildToVerticalBox(MakeButton(WidgetTree, Label, Green, [this]
+        {
+            Manager->ConfirmFusion();
+        }))->SetPadding(FMargin(0, 0, 0, 10));
+    }
+    if (Manager->CountMountedType(ELimbType::Wing) > 0 || Manager->CountMountedType(ELimbType::DragonWing) > 0)
+    {
+        Body->AddChildToVerticalBox(MakeText(WidgetTree, LOCTEXT("WingControl", "Q · Kanat hamlesi"), 14));
     }
 
     Body->AddChildToVerticalBox(MakeButton(WidgetTree, LOCTEXT("Cancel", "Vazgeç"), Red, [this]
@@ -281,11 +302,12 @@ void ULimbUpgradeWidget::ShowPlacement()
     {
         const FName Id = LimbSlot->GetRuntimeId();
         const bool bSelected = Manager->GetPreviewSlot() == Id;
-        const bool bAvailable = Manager->CanAttachLimb(Data, Id);
+        const bool bAvailable = Manager->CanPlaceUpgradeAt(Data, Id);
         const bool bOccupied = Manager->IsSlotOccupied(Id);
         const FLinearColor Color = bSelected ? Yellow : bAvailable ? Green : Red;
         const FLinearColor Foreground = bSelected ? FLinearColor::Black : TextColor;
-        const FText State = bSelected ? LOCTEXT("Selected", "Seçili") : bAvailable ? LOCTEXT("Available", "Boş")
+        const FText State = bSelected ? LOCTEXT("Selected", "Seçili") : bAvailable
+            ? (bOccupied ? LOCTEXT("Replace", "Değiştir") : LOCTEXT("Available", "Boş"))
             : bOccupied ? LOCTEXT("Occupied", "Dolu") : LOCTEXT("Incompatible", "Uyumsuz");
         const FText Label = FText::Format(LOCTEXT("SlotLabel", "{0} · {1}"), FText::FromName(Id), State);
         const auto Select = [this, Id, bAvailable]

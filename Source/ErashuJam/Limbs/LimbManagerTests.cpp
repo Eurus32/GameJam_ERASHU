@@ -168,6 +168,63 @@ bool FLimbJamUpgradeTest::RunTest(const FString& Parameters)
     Manager->CancelPlacement();
     Controller->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::L, IE_Released, 0.f));
 
+    const ULimbDataAsset* ArmAsset = nullptr;
+    for (const ULimbDataAsset* Asset : Manager->Catalog)
+    {
+        if (IsValid(Asset) && Asset->Data.Type == ELimbType::Arm)
+        {
+            ArmAsset = Asset;
+            break;
+        }
+    }
+    if (!TestNotNull(TEXT("An arm is available for evolution"), ArmAsset))
+    {
+        return false;
+    }
+    Manager->RemoveLimb(SlotId);
+    const auto FillWithArms = [&]
+    {
+        for (const ULimbSlotComponent* Slot : Manager->GetSlots())
+        {
+            if (!Manager->IsSlotOccupied(Slot->GetRuntimeId()))
+            {
+                TestTrue(TEXT("Equip an arm"), Manager->AttachLimb(ArmAsset->Data, Slot->GetRuntimeId()));
+            }
+        }
+    };
+    FillWithArms();
+    TestEqual(TEXT("Five limbs evolve the form"), Manager->GetFormLevel(), 2);
+    TestEqual(TEXT("Form evolution preserves the five arms"), Manager->CountMountedType(ELimbType::Arm), 5);
+    TestEqual(TEXT("Five arms unlock optional wing fusion"), Manager->GetAvailableFusion(), ELimbFusion::Wing);
+    TestTrue(TEXT("Open the full-body upgrade screen"), Manager->BeginLimbUpgrade());
+    const ULimbSlotComponent* ReplacementSlot = Manager->GetSlots()[0];
+    const auto& Visuals = ReplacementSlot->GetAttachChildren();
+    USceneComponent* OriginalVisual = Visuals.IsEmpty() ? nullptr : Visuals[0];
+    if (TestNotNull(TEXT("The occupied slot has its original visual"), OriginalVisual))
+    {
+        TestTrue(TEXT("A full body can preview a replacement"), Manager->SelectLimb(0)
+            && Manager->PreviewLimb(ReplacementSlot->GetRuntimeId()));
+        TestFalse(TEXT("The original visual is hidden during replacement preview"), OriginalVisual->IsVisible());
+        Manager->CancelPlacement();
+        TestTrue(TEXT("Cancel restores the original visual"), OriginalVisual->IsVisible());
+        TestTrue(TEXT("Reopen the evolution screen"), Manager->BeginLimbUpgrade());
+    }
+    TestTrue(TEXT("Confirm the first wing"), Manager->ConfirmFusion());
+    TestEqual(TEXT("The first wing consumes five arms"), Manager->CountMountedType(ELimbType::Arm), 0);
+    TestEqual(TEXT("First wing occupies a single slot"), Manager->CountMountedType(ELimbType::Wing), 1);
+
+    FillWithArms();
+    TestEqual(TEXT("Only four arms fit beside the wing"), Manager->CountMountedType(ELimbType::Arm), 4);
+    TestTrue(TEXT("Open an upgrade for the fifth arm reward"), Manager->BeginLimbUpgrade());
+    TestTrue(TEXT("Fuse the fifth arm reward without discarding the first wing"), Manager->ConfirmFusion());
+    TestEqual(TEXT("Both wings are equipped"), Manager->CountMountedType(ELimbType::Wing), 2);
+    TestTrue(TEXT("Open an upgrade for the dragon-wing fusion"), Manager->BeginLimbUpgrade());
+    TestEqual(TEXT("Two wings unlock dragon-wing fusion"), Manager->GetAvailableFusion(), ELimbFusion::DragonWing);
+    TestTrue(TEXT("Confirm the dragon wing"), Manager->ConfirmFusion());
+    TestEqual(TEXT("Dragon wing replaces both wings"), Manager->CountMountedType(ELimbType::DragonWing), 1);
+    TestEqual(TEXT("Both regular wings were consumed"), Manager->CountMountedType(ELimbType::Wing), 0);
+    TestTrue(TEXT("Dragon wing activates the aerial move"), Manager->ActivateWingAbility());
+    TestFalse(TEXT("Aerial move respects cooldown"), Manager->ActivateWingAbility());
     return true;
 }
 

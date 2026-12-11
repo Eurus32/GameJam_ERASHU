@@ -53,7 +53,20 @@ ULimbManagerComponent::ULimbManagerComponent()
     UpgradeWidgetClass = ULimbUpgradeWidget::StaticClass();
 
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Cube(TEXT("/Engine/BasicShapes/Cube.Cube"));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Cone(TEXT("/Engine/BasicShapes/Cone.Cone"));
     PrototypeTorsoMesh = Cube.Object;
+    EvolvedTorsoMesh = Sphere.Object;
+    WingResult.Id = TEXT("Wing");
+    WingResult.Type = ELimbType::Wing;
+    WingResult.StaticMesh = Cone.Object;
+    WingResult.Rarity = ELimbRarity::Rare;
+    WingResult.AttachmentTransform = FTransform(FRotator(68, 0, 0), FVector(31, 0, 0), FVector(.30, .16, .75));
+    DragonWingResult = WingResult;
+    DragonWingResult.Id = TEXT("DragonWing");
+    DragonWingResult.Type = ELimbType::DragonWing;
+    DragonWingResult.Rarity = ELimbRarity::Legendary;
+    DragonWingResult.AttachmentTransform.SetScale3D(FVector(.52, .25, 1.12));
     PrototypeTorsoTransform = FTransform(FRotator::ZeroRotator, FVector::ZeroVector, FVector(.72, .72, .84));
     PrototypeRootSlots = MakeTorsoSlots(37.f, 43.f);
     static ConstructorHelpers::FObjectFinder<ULimbDataAsset> Arm(TEXT("/Game/MainJam/Limbs/DA_Limb_Arm.DA_Limb_Arm"));
@@ -87,14 +100,14 @@ void ULimbManagerComponent::BeginPlay()
     if (APawn* Pawn = Cast<APawn>(GetOwner()))
     {
         Pawn->ReceiveControllerChangedDelegate.AddDynamic(this, &ThisClass::HandleControllerChanged);
-        SetDebugController(GetLocalController());
+        SetInputController(GetLocalController());
     }
 }
 
 void ULimbManagerComponent::EndPlay(const EEndPlayReason::Type Reason)
 {
     FinishUpgrade(false, NAME_None, false);
-    SetDebugController(nullptr);
+    SetInputController(nullptr);
     if (APawn* Pawn = Cast<APawn>(GetOwner()))
     {
         Pawn->ReceiveControllerChangedDelegate.RemoveDynamic(this, &ThisClass::HandleControllerChanged);
@@ -169,35 +182,41 @@ void ULimbManagerComponent::HandleControllerChanged(APawn*, AController*, AContr
     {
         FinishUpgrade(false, NAME_None);
     }
-    SetDebugController(Controller);
+    SetInputController(Controller);
 }
 
-void ULimbManagerComponent::SetDebugController(APlayerController* Controller)
+void ULimbManagerComponent::SetInputController(APlayerController* Controller)
 {
-#if !UE_BUILD_SHIPPING
-    if (DebugController.IsValid() && DebugInput)
+    if (InputController.IsValid() && LimbInput)
     {
-        DebugController->PopInputComponent(DebugInput);
+        InputController->PopInputComponent(LimbInput);
     }
-    DebugController.Reset();
-    if (Controller && bEnablePrototypeInput)
+    InputController.Reset();
+    if (Controller)
     {
-        if (!DebugInput)
+        if (!LimbInput)
         {
-            DebugInput = NewObject<UInputComponent>(GetOwner());
-            DebugInput->RegisterComponent();
-            FInputKeyBinding& Binding = DebugInput->BindKey(EKeys::L, IE_Pressed, this, &ThisClass::TriggerPrototypeUpgrade);
-            Binding.bConsumeInput = false;
-        }
-        Controller->PushInputComponent(DebugInput);
-        DebugController = Controller;
-    }
-    else if (DebugInput)
-    {
-        DebugInput->DestroyComponent();
-        DebugInput = nullptr;
-    }
+            LimbInput = NewObject<UInputComponent>(GetOwner());
+            LimbInput->RegisterComponent();
+            if (bBindWingAbility)
+            {
+                LimbInput->BindKey(EKeys::Q, IE_Pressed, this, &ThisClass::TriggerWingAbility).bConsumeInput = false;
+            }
+#if !UE_BUILD_SHIPPING
+            if (bEnablePrototypeInput)
+            {
+                LimbInput->BindKey(EKeys::L, IE_Pressed, this, &ThisClass::TriggerPrototypeUpgrade).bConsumeInput = false;
+            }
 #endif
+        }
+        Controller->PushInputComponent(LimbInput);
+        InputController = Controller;
+    }
+    else if (LimbInput)
+    {
+        LimbInput->DestroyComponent();
+        LimbInput = nullptr;
+    }
 }
 
 void ULimbManagerComponent::TriggerPrototypeUpgrade()
@@ -304,12 +323,26 @@ bool ULimbManagerComponent::IsSlotOccupied(FName SlotId) const
 
 bool ULimbManagerComponent::CanAttachLimb(const FLimbData& Data, FName SlotId) const
 {
+    return AttachedLimbs.Num() < MaxLimbs && !IsSlotOccupied(SlotId) && IsCompatible(Data, SlotId);
+}
+
+bool ULimbManagerComponent::IsCompatible(const FLimbData& Data, FName SlotId) const
+{
     const TObjectPtr<ULimbSlotComponent>* Entry = Slots.Find(SlotId);
-    return Entry && IsValid(*Entry) && (*Entry)->IsRegistered() && !IsSlotOccupied(SlotId)
-        && AttachedLimbs.Num() < MaxLimbs && Data.Type != ELimbType::Torso && !Data.Id.IsNone()
+    return Entry && IsValid(*Entry) && (*Entry)->IsRegistered()
+        && Data.Type != ELimbType::Torso && !Data.Id.IsNone()
         && (IsValid(Data.StaticMesh) || IsValid(Data.SkeletalMesh))
         && ((*Entry)->SlotType == ELimbSlotType::Universal || Data.CompatibleSlotTypes.IsEmpty()
             || Data.CompatibleSlotTypes.Contains((*Entry)->SlotType));
+}
+
+bool ULimbManagerComponent::CanPlaceUpgradeAt(const FLimbData& Data, FName SlotId) const
+{
+    if (const FAttachedLimb* Existing = AttachedLimbs.Find(SlotId))
+    {
+        return IsBodyComplete() && Existing->Data.Id != Data.Id && IsCompatible(Data, SlotId);
+    }
+    return CanAttachLimb(Data, SlotId);
 }
 
 TArray<ULimbSlotComponent*> ULimbManagerComponent::GetSlots() const
@@ -340,7 +373,7 @@ bool ULimbManagerComponent::BeginLimbUpgrade()
     }
 
     Options = GenerateLimbOptions();
-    if (Options.IsEmpty())
+    if (Options.IsEmpty() && GetAvailableFusion() == ELimbFusion::None)
     {
         return false;
     }
@@ -388,7 +421,7 @@ bool ULimbManagerComponent::BeginLimbUpgrade()
 
 bool ULimbManagerComponent::SelectLimb(int32 OptionIndex)
 {
-    if (!bUpgradeOpen || !Options.IsValidIndex(OptionIndex) || GetAvailableSlots(Options[OptionIndex]).IsEmpty())
+    if (!bUpgradeOpen || !Options.IsValidIndex(OptionIndex) || GetUpgradeSlots(Options[OptionIndex]).IsEmpty())
     {
         return false;
     }
@@ -400,7 +433,7 @@ bool ULimbManagerComponent::SelectLimb(int32 OptionIndex)
 
 bool ULimbManagerComponent::PreviewLimb(FName SlotId)
 {
-    if (!bUpgradeOpen || !Options.IsValidIndex(SelectedOption) || !CanAttachLimb(Options[SelectedOption], SlotId))
+    if (!bUpgradeOpen || !Options.IsValidIndex(SelectedOption) || !CanPlaceUpgradeAt(Options[SelectedOption], SlotId))
     {
         return false;
     }
@@ -413,6 +446,12 @@ bool ULimbManagerComponent::PreviewLimb(FName SlotId)
     if (IsValid(PreviewMesh))
     {
         PreviewSlot = SlotId;
+        if (const FAttachedLimb* Existing = AttachedLimbs.Find(SlotId); Existing && IsValid(Existing->Mesh)
+            && Existing->Mesh->IsVisible())
+        {
+            HiddenPreviewOccupant = Existing->Mesh;
+            Existing->Mesh->SetVisibility(false);
+        }
     }
     OnUpgradeChanged.Broadcast();
     return IsValid(PreviewMesh);
@@ -457,6 +496,11 @@ void ULimbManagerComponent::ClearPreview()
         PreviewMesh->DestroyComponent();
     }
     PreviewMesh = nullptr;
+    if (HiddenPreviewOccupant.IsValid())
+    {
+        HiddenPreviewOccupant->SetVisibility(true);
+    }
+    HiddenPreviewOccupant.Reset();
     PreviewSlot = NAME_None;
 }
 
@@ -548,7 +592,7 @@ UMeshComponent* ULimbManagerComponent::CreateVisual(const FLimbData& Data, UScen
 
 bool ULimbManagerComponent::MountLimb(const FLimbData& Data, FName SlotId, UMeshComponent* ExistingVisual)
 {
-    if (!CanAttachLimb(Data, SlotId))
+    if (!(ExistingVisual ? CanPlaceUpgradeAt(Data, SlotId) : CanAttachLimb(Data, SlotId)))
     {
         return false;
     }
@@ -563,6 +607,7 @@ bool ULimbManagerComponent::MountLimb(const FLimbData& Data, FName SlotId, UMesh
     {
         Skeletal->SetComponentTickEnabled(true);
     }
+    DestroyMountedLimb(SlotId);
     FAttachedLimb& Limb = AttachedLimbs.Add(SlotId);
     Limb.Data = Data;
     Limb.Mesh = Visual;
@@ -626,6 +671,7 @@ void ULimbManagerComponent::RecalculateCharacterStats()
             AppliedSpeedBonus = Movement->MaxWalkSpeed - BaseSpeed;
         }
     }
+    CheckFormEvolution();
     OnStatsChanged.Broadcast(CurrentModifiers);
 }
 
@@ -634,6 +680,14 @@ TArray<ULimbSlotComponent*> ULimbManagerComponent::GetAvailableSlots(const FLimb
     return GetSlots().FilterByPredicate([this, &Data](const ULimbSlotComponent* Slot)
     {
         return CanAttachLimb(Data, Slot->GetRuntimeId());
+    });
+}
+
+TArray<ULimbSlotComponent*> ULimbManagerComponent::GetUpgradeSlots(const FLimbData& Data) const
+{
+    return GetSlots().FilterByPredicate([this, &Data](const ULimbSlotComponent* Slot)
+    {
+        return CanPlaceUpgradeAt(Data, Slot->GetRuntimeId());
     });
 }
 
@@ -649,7 +703,7 @@ TArray<FLimbData> ULimbManagerComponent::GenerateLimbOptions() const
         }
         for (const auto& Pair : Slots)
         {
-            if (CanAttachLimb(Data, Pair.Key))
+            if (CanPlaceUpgradeAt(Data, Pair.Key))
             {
                 Candidates.Add(&Data);
                 SeenIds.Add(Data.Id);
@@ -666,6 +720,18 @@ TArray<FLimbData> ULimbManagerComponent::GenerateLimbOptions() const
     }
 
     TArray<FLimbData> Result;
+    if (CountMountedType(ELimbType::Wing) == 1 && CountMountedType(ELimbType::Arm) == 4 && IsBodyComplete())
+    {
+        const int32 ArmIndex = Candidates.IndexOfByPredicate([](const FLimbData* Data)
+        {
+            return Data->Type == ELimbType::Arm;
+        });
+        if (ArmIndex != INDEX_NONE)
+        {
+            Result.Add(*Candidates[ArmIndex]);
+            Candidates.RemoveAtSwap(ArmIndex);
+        }
+    }
     while (Result.Num() < 3 && !Candidates.IsEmpty())
     {
         double TotalWeight = 0.;
