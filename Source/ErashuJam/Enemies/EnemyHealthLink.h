@@ -1,0 +1,34 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "EnemyHealthLink.generated.h"
+
+class AController;
+class UDamageType;
+
+DECLARE_MULTICAST_DELEGATE_TwoParams(FEnemyHealthDied, AActor*, AController*);
+
+UCLASS()
+class UEnemyHealthLink : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    FEnemyHealthDied OnDied;
+    bool Connect(TSubclassOf<UActorComponent> HealthClass, bool bInstallIfMissing);
+    void ScaleStartingHealth(float Scale);
+    bool IsDead() const { return bDead; }
+
+protected:
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+
+private:
+    UPROPERTY() TObjectPtr<UActorComponent> Health;
+    TWeakObjectPtr<AController> LastDamageInstigator;
+    bool bDead = false;
+
+    UFUNCTION() void HandleDeath();
+    UFUNCTION() void HandleDamage(AActor* Actor, float Damage, const UDamageType* DamageType,
+        AController* Instigator, AActor* Causer);
+};

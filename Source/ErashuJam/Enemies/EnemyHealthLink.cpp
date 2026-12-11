@@ -1,0 +1,136 @@
+#include "EnemyHealthLink.h"
+
+#include "GameFramework/Actor.h"
+#include "GameFramework/Controller.h"
+#include "UObject/StructOnScope.h"
+#include "UObject/UnrealType.h"
+
+namespace
+{
+const FName DamageFunction(TEXT("ApplyDamage"));
+const FName DeathEvent(TEXT("OnDeath"));
+const FName DeadFlag(TEXT("IsDead"));
+
+const FNumericProperty* FindDamageParameter(UFunction* Function)
+{
+    if (!Function || Function->NumParms != 1)
+    {
+        return nullptr;
+    }
+    const FNumericProperty* Parameter = FindFProperty<FNumericProperty>(Function, TEXT("DamageAmount"));
+    return Parameter && Parameter->IsFloatingPoint() && Parameter->HasAnyPropertyFlags(CPF_Parm)
+        && !Parameter->HasAnyPropertyFlags(CPF_OutParm | CPF_ReturnParm) ? Parameter : nullptr;
+}
+}
+
+bool UEnemyHealthLink::Connect(TSubclassOf<UActorComponent> HealthClass, bool bInstallIfMissing)
+{
+    if (IsValid(Health))
+    {
+        return true;
+    }
+    if (!HealthClass)
+    {
+        return false;
+    }
+    UActorComponent* Component = GetOwner()->GetComponentByClass(HealthClass);
+    const bool bAdded = !Component && bInstallIfMissing;
+    if (bAdded)
+    {
+        Component = NewObject<UActorComponent>(GetOwner(), HealthClass);
+    }
+    const FMulticastDelegateProperty* Death = Component
+        ? FindFProperty<FMulticastDelegateProperty>(Component->GetClass(), DeathEvent) : nullptr;
+    if (!Death || !Death->SignatureFunction || Death->SignatureFunction->NumParms != 0
+        || !FindDamageParameter(Component->FindFunction(DamageFunction)))
+    {
+        if (bAdded)
+        {
+            Component->DestroyComponent();
+        }
+        return false;
+    }
+
+    Health = Component;
+    if (bAdded)
+    {
+        const FNumericProperty* Max = FindFProperty<FNumericProperty>(Health->GetClass(), TEXT("MaxHealth"));
+        const FNumericProperty* Current = FindFProperty<FNumericProperty>(Health->GetClass(), TEXT("CurrentHealth"));
+        if (Max && Current && Max->IsFloatingPoint() && Current->IsFloatingPoint())
+        {
+            void* MaxValue = Max->ContainerPtrToValuePtr<void>(Health);
+            const double StartingHealth = FMath::Max(1.0, Max->GetFloatingPointPropertyValue(MaxValue));
+            Max->SetFloatingPointPropertyValue(MaxValue, StartingHealth);
+            Current->SetFloatingPointPropertyValue(Current->ContainerPtrToValuePtr<void>(Health), StartingHealth);
+        }
+        GetOwner()->AddInstanceComponent(Health);
+        Health->RegisterComponent();
+    }
+    FScriptDelegate Callback;
+    Callback.BindUFunction(this, GET_FUNCTION_NAME_CHECKED(UEnemyHealthLink, HandleDeath));
+    Death->AddDelegate(Callback, Health);
+    GetOwner()->OnTakeAnyDamage.AddUniqueDynamic(this, &ThisClass::HandleDamage);
+    return true;
+}
+
+void UEnemyHealthLink::EndPlay(const EEndPlayReason::Type Reason)
+{
+    GetOwner()->OnTakeAnyDamage.RemoveDynamic(this, &ThisClass::HandleDamage);
+    if (IsValid(Health))
+    {
+        if (const FMulticastDelegateProperty* Death = FindFProperty<FMulticastDelegateProperty>(Health->GetClass(), DeathEvent))
+        {
+            FScriptDelegate Callback;
+            Callback.BindUFunction(this, GET_FUNCTION_NAME_CHECKED(UEnemyHealthLink, HandleDeath));
+            Death->RemoveDelegate(Callback, Health);
+        }
+    }
+    Super::EndPlay(Reason);
+}
+
+void UEnemyHealthLink::ScaleStartingHealth(float Scale)
+{
+    if (!IsValid(Health) || bDead || !FMath::IsFinite(Scale) || Scale <= 0.f)
+    {
+        return;
+    }
+    const FNumericProperty* Max = FindFProperty<FNumericProperty>(Health->GetClass(), TEXT("MaxHealth"));
+    const FNumericProperty* Current = FindFProperty<FNumericProperty>(Health->GetClass(), TEXT("CurrentHealth"));
+    if (Max && Current && Max->IsFloatingPoint() && Current->IsFloatingPoint())
+    {
+        void* MaxValue = Max->ContainerPtrToValuePtr<void>(Health);
+        void* CurrentValue = Current->ContainerPtrToValuePtr<void>(Health);
+        Max->SetFloatingPointPropertyValue(MaxValue, Max->GetFloatingPointPropertyValue(MaxValue) * Scale);
+        Current->SetFloatingPointPropertyValue(CurrentValue, Current->GetFloatingPointPropertyValue(CurrentValue) * Scale);
+    }
+}
+
+void UEnemyHealthLink::HandleDamage(AActor*, float Damage, const UDamageType*, AController* Instigator, AActor*)
+{
+    if (bDead || !IsValid(Health) || !FMath::IsFinite(Damage) || Damage <= 0.f)
+    {
+        return;
+    }
+    UFunction* Function = Health->FindFunction(DamageFunction);
+    if (const FNumericProperty* Parameter = FindDamageParameter(Function))
+    {
+        LastDamageInstigator = Instigator;
+        FStructOnScope Params(Function);
+        Parameter->SetFloatingPointPropertyValue(Parameter->ContainerPtrToValuePtr<void>(Params.GetStructMemory()), Damage);
+        Health->ProcessEvent(Function, Params.GetStructMemory());
+    }
+}
+
+void UEnemyHealthLink::HandleDeath()
+{
+    if (bDead)
+    {
+        return;
+    }
+    bDead = true;
+    if (const FBoolProperty* Flag = FindFProperty<FBoolProperty>(Health->GetClass(), DeadFlag))
+    {
+        Flag->SetPropertyValue_InContainer(Health, true);
+    }
+    OnDied.Broadcast(GetOwner(), LastDamageInstigator.Get());
+}
