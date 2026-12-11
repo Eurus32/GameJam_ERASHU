@@ -1,4 +1,4 @@
-// Debug-only: spawns AJellyVFXDebugActor so jelly VFX can be triggered with keys 1-4.
+// Debug-only: spawns AJellyVFXDebugActor so jelly VFX can be triggered with keys 6-9.
 
 #pragma once
 

@@ -11,6 +11,7 @@ class APawn;
 class UInputComponent;
 class ULimbSlotComponent;
 class ULimbUpgradeWidget;
+class ULimbCollectionWidget;
 class UMeshComponent;
 class USceneComponent;
 class USkeletalMeshComponent;
@@ -72,6 +73,9 @@ public:
     TObjectPtr<UStaticMesh> EvolvedTorsoMesh;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Evolution")
+    TObjectPtr<UStaticMesh> AdvancedTorsoMesh;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Evolution")
     FLimbData WingResult;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Evolution")
@@ -102,6 +106,7 @@ public:
     UFUNCTION(BlueprintCallable, Category="Limb") bool SelectLimb(int32 OptionIndex);
     UFUNCTION(BlueprintCallable, Category="Limb") bool PreviewLimb(FName SlotId);
     UFUNCTION(BlueprintCallable, Category="Limb") bool ConfirmPlacement();
+    UFUNCTION(BlueprintCallable, Category="Limb") bool PlaceSelectedLimbInEmptySlot(FName SlotId);
     UFUNCTION(BlueprintCallable, Category="Limb") void CancelPlacement();
     UFUNCTION(BlueprintCallable, Category="Limb") void BackToOptions();
     UFUNCTION(BlueprintCallable, Category="Limb") bool AttachLimb(const FLimbData& Data, FName SlotId);
@@ -116,6 +121,8 @@ public:
     UFUNCTION(BlueprintCallable, Category="Limb|Evolution") bool ActivateWingAbility();
     UFUNCTION(BlueprintPure, Category="Limb|Evolution") int32 GetFormLevel() const { return FormLevel; }
     UFUNCTION(BlueprintPure, Category="Limb|Evolution") int32 CountMountedType(ELimbType Type) const;
+    UFUNCTION(BlueprintPure, Category="Limb|Evolution") int32 CountOwnedType(ELimbType Type) const;
+    UFUNCTION(BlueprintPure, Category="Limb|Evolution") int32 GetCollectedLimbCount(ELimbType Type) const;
     UFUNCTION(BlueprintPure, Category="Limb") TArray<ULimbSlotComponent*> GetAvailableSlots(const FLimbData& Data) const;
     UFUNCTION(BlueprintPure, Category="Limb") TArray<ULimbSlotComponent*> GetUpgradeSlots(const FLimbData& Data) const;
     UFUNCTION(BlueprintPure, Category="Limb") TArray<ULimbSlotComponent*> GetSlots() const;
@@ -136,10 +143,11 @@ private:
     UPROPERTY() TArray<FLimbData> Options;
     UPROPERTY() TObjectPtr<UMeshComponent> PreviewMesh;
     UPROPERTY() TObjectPtr<ULimbUpgradeWidget> UpgradeWidget;
+    UPROPERTY() TObjectPtr<ULimbCollectionWidget> CollectionWidget;
     UPROPERTY() TObjectPtr<UInputComponent> LimbInput;
     UPROPERTY() TObjectPtr<UMeshComponent> PrototypeTorso;
     UPROPERTY() TArray<TObjectPtr<ULimbSlotComponent>> PrototypeSlots;
-    TWeakObjectPtr<USkeletalMeshComponent> HiddenCharacterMesh;
+    TArray<TWeakObjectPtr<UMeshComponent>> HiddenBodyMeshes;
     TWeakObjectPtr<APlayerController> UpgradeController;
     TWeakObjectPtr<APlayerController> InputController;
     TWeakPtr<SWidget> PreviousFocus;
@@ -147,7 +155,8 @@ private:
     float AppliedSpeedBonus = 0.f;
     int32 SelectedOption = INDEX_NONE;
     FName PreviewSlot;
-    TWeakObjectPtr<UMeshComponent> HiddenPreviewOccupant;
+    TMap<ELimbType, int32> CollectedLimbs;
+    TMap<ELimbType, int32> StoredLimbs;
     int32 FormLevel = 1;
     double WingAbilityReadyAt = 0.0;
     bool bOwnsPause = false;
@@ -162,8 +171,8 @@ private:
     void TriggerPrototypeUpgrade();
     void SetInputController(APlayerController* Controller);
     void TriggerWingAbility();
-    void CheckFormEvolution();
-    bool IsBodyComplete() const;
+    bool EvolveIfReady();
+    FName FindFusionDestination(const FLimbData& Result, ELimbType Source, int32 MountedNeeded) const;
     bool IsCompatible(const FLimbData& Data, FName SlotId) const;
     APlayerController* GetLocalController() const;
     void ClearPreview();
@@ -171,7 +180,8 @@ private:
     void DestroyMountedLimb(FName SlotId);
     void HandleSlotDestroyed(FName SlotId);
     bool MountLimb(const FLimbData& Data, FName SlotId, UMeshComponent* ExistingVisual);
-    void SetupPrototypeTorso();
+    void SetupPrototypeTorso(UStaticMesh* Mesh);
+    void HideOriginalBodyMeshes();
     UMeshComponent* CreateVisual(const FLimbData& Data, USceneComponent* Parent, bool bPreview);
     TArray<TObjectPtr<ULimbSlotComponent>> RegisterPrototypeSlots(USceneComponent* Parent);
 };

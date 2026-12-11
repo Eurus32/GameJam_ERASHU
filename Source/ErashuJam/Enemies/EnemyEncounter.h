@@ -5,9 +5,11 @@
 #include "EnemyEncounter.generated.h"
 
 class ACharacter;
+class APlayerController;
 class UActorComponent;
 class UEnemyHealthLink;
 class ULimbManagerComponent;
+class UUserWidget;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FEncounterWindup, ACharacter*, Enemy, float, Seconds);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FEncounterEnemyDefeated, AActor*, Enemy, int32, ExperienceAward);
@@ -39,6 +41,12 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Encounter")
     TSoftClassPtr<UActorComponent> HealthClass;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Encounter|Player", meta=(ClampMin="1"))
+    float PlayerStartingHealth = 100.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Encounter|Player")
+    bool bShowDefeatScreen = true;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Encounter")
     TArray<FEncounterEnemyVariant> Variants;
@@ -99,12 +107,16 @@ public:
     UFUNCTION(BlueprintPure, Category="Encounter") int32 GetAliveEnemyCount() const { return Enemies.Num(); }
     UFUNCTION(BlueprintPure, Category="Encounter") int32 GetEncounterLevel() const { return Level; }
     UFUNCTION(BlueprintPure, Category="Encounter") int32 GetExperience() const { return Experience; }
+    UFUNCTION(BlueprintPure, Category="Encounter") int32 GetAutoAttackTargetLimit() const;
+    UFUNCTION(BlueprintPure, Category="Encounter") bool IsPlayerDefeated() const { return bPlayerDefeated; }
+    UFUNCTION(BlueprintPure, Category="Encounter") bool IsDefeatScreenVisible() const;
 
 protected:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
+    friend class FEnemyEncounterTest;
     struct FEnemyState
     {
         double NextMoveAt = 0;
@@ -116,6 +128,7 @@ private:
     TMap<TWeakObjectPtr<ACharacter>, FEnemyState> Enemies;
     UPROPERTY() TSubclassOf<ACharacter> LoadedEnemyClass;
     UPROPERTY() TSubclassOf<UActorComponent> LoadedHealthClass;
+    UPROPERTY() TObjectPtr<UUserWidget> DefeatWidget;
     TWeakObjectPtr<ACharacter> Player;
     TWeakObjectPtr<ULimbManagerComponent> PlayerLimbs;
     FTimerHandle PulseHandle;
@@ -130,11 +143,12 @@ private:
     void Pulse();
     bool ConnectPlayer();
     bool RegisterEnemy(ACharacter* Enemy, const FEncounterEnemyVariant* Variant = nullptr);
-    UEnemyHealthLink* ConnectHealth(AActor* Actor, bool bInstallIfMissing);
+    UEnemyHealthLink* ConnectHealth(AActor* Actor, float MissingHealthOverride = 0.f);
     void SpawnEnemy(ACharacter& Target, int32 Wave);
     void UpdateEnemy(ACharacter& Enemy, FEnemyState& State, ACharacter& Target, double Now);
     void AutoAttack(ACharacter& Target, double Now);
     void HandleEnemyDeath(AActor* Enemy, AController* DamageInstigator);
     void HandlePlayerDeath(AActor* Actor, AController* DamageInstigator);
+    void ShowDefeatScreen(APlayerController* Controller);
     int32 RequiredExperience() const;
 };

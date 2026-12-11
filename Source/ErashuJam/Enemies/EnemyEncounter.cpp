@@ -1,6 +1,7 @@
 #include "EnemyEncounter.h"
 
 #include "EnemyHealthLink.h"
+#include "EnemyDefeatWidget.h"
 #include "../Limbs/LimbManagerComponent.h"
 #include "AIController.h"
 #include "Components/CapsuleComponent.h"
@@ -60,10 +61,15 @@ void AEnemyEncounter::BeginPlay()
 void AEnemyEncounter::EndPlay(const EEndPlayReason::Type Reason)
 {
     GetWorldTimerManager().ClearTimer(PulseHandle);
+    if (IsValid(DefeatWidget))
+    {
+        DefeatWidget->RemoveFromParent();
+        DefeatWidget = nullptr;
+    }
     Super::EndPlay(Reason);
 }
 
-UEnemyHealthLink* AEnemyEncounter::ConnectHealth(AActor* Actor, bool bInstallIfMissing)
+UEnemyHealthLink* AEnemyEncounter::ConnectHealth(AActor* Actor, float MissingHealthOverride)
 {
     if (UEnemyHealthLink* Link = Actor->FindComponentByClass<UEnemyHealthLink>())
     {
@@ -71,7 +77,7 @@ UEnemyHealthLink* AEnemyEncounter::ConnectHealth(AActor* Actor, bool bInstallIfM
     }
     UEnemyHealthLink* Link = NewObject<UEnemyHealthLink>(Actor);
     Link->RegisterComponent();
-    if (!Link->Connect(LoadedHealthClass, bInstallIfMissing))
+    if (!Link->Connect(LoadedHealthClass, MissingHealthOverride))
     {
         Link->DestroyComponent();
         return nullptr;
@@ -87,7 +93,7 @@ bool AEnemyEncounter::ConnectPlayer()
     {
         return false;
     }
-    UEnemyHealthLink* Link = ConnectHealth(Target, false);
+    UEnemyHealthLink* Link = ConnectHealth(Target, PlayerStartingHealth);
     if (!Link)
     {
         UE_LOG(LogTemp, Warning, TEXT("%s could not connect the player's health component"), *GetName());
@@ -123,7 +129,7 @@ bool AEnemyEncounter::RegisterEnemy(ACharacter* Enemy, const FEncounterEnemyVari
     {
         return true;
     }
-    UEnemyHealthLink* Link = ConnectHealth(Enemy, true);
+    UEnemyHealthLink* Link = ConnectHealth(Enemy);
     if (!Link)
     {
         UE_LOG(LogTemp, Warning, TEXT("%s could not connect %s to the encounter's health component"),
@@ -318,34 +324,63 @@ void AEnemyEncounter::UpdateEnemy(ACharacter& Enemy, FEnemyState& State, ACharac
     }
 }
 
+int32 AEnemyEncounter::GetAutoAttackTargetLimit() const
+{
+    return PlayerLimbs.IsValid() ? FMath::Max(1, PlayerLimbs->GetFormLevel()) : 1;
+}
+
 void AEnemyEncounter::AutoAttack(ACharacter& Target, double Now)
 {
-    const FLimbStats Bonus = PlayerLimbs.IsValid() ? PlayerLimbs->GetLimbModifiers() : FLimbStats();
-    ACharacter* Nearest = nullptr;
-    double BestDistance = FMath::Square(FMath::Max(50.f, 420.f + Bonus.AttackRange));
     AController* PC = Target.GetController();
-    for (const auto& Pair : Enemies)
-    {
-        if (ACharacter* Enemy = Pair.Key.Get())
-        {
-            const double Distance = FVector::DistSquared(Enemy->GetActorLocation(), Target.GetActorLocation());
-            if (Distance < BestDistance && PC && PC->LineOfSightTo(Enemy))
-            {
-                BestDistance = Distance;
-                Nearest = Enemy;
-            }
-        }
-    }
-    if (!Nearest)
+    if (!IsValid(PC))
     {
         return;
     }
 
-    NextPlayerAttackAt = Now + 1.f / FMath::Max(.25f, 1.4f + Bonus.AttackSpeed);
+    struct FAutoAttackCandidate
+    {
+        TWeakObjectPtr<ACharacter> Enemy;
+        double DistanceSquared;
+    };
+
+    const FLimbStats Bonus = PlayerLimbs.IsValid() ? PlayerLimbs->GetLimbModifiers() : FLimbStats();
+    const double RangeSquared = FMath::Square(FMath::Max(50.f, 420.f + Bonus.AttackRange));
+    const FVector Origin = Target.GetActorLocation();
+    TArray<FAutoAttackCandidate, TInlineAllocator<24>> Candidates;
+    for (const auto& Pair : Enemies)
+    {
+        if (ACharacter* Enemy = Pair.Key.Get())
+        {
+            const double Distance = FVector::DistSquared(Enemy->GetActorLocation(), Origin);
+            if (Distance <= RangeSquared)
+            {
+                Candidates.Add({ Enemy, Distance });
+            }
+        }
+    }
+    Candidates.Sort([](const FAutoAttackCandidate& A, const FAutoAttackCandidate& B)
+    {
+        return A.DistanceSquared < B.DistanceSquared;
+    });
+
+    int32 TargetsLeft = GetAutoAttackTargetLimit();
+    for (const FAutoAttackCandidate& Candidate : Candidates)
+    {
+        ACharacter* Enemy = Candidate.Enemy.Get();
+        if (!Enemy || !Enemies.Contains(Candidate.Enemy) || !PC->LineOfSightTo(Enemy))
+        {
+            continue;
+        }
+        NextPlayerAttackAt = Now + 1.f / FMath::Max(.25f, 1.4f + Bonus.AttackSpeed);
 #if ENABLE_DRAW_DEBUG
-    DrawDebugLine(GetWorld(), Target.GetActorLocation(), Nearest->GetActorLocation(), FColor::Cyan, false, .18f, 0, 3.f);
+        DrawDebugLine(GetWorld(), Origin, Enemy->GetActorLocation(), FColor::Cyan, false, .18f, 0, 3.f);
 #endif
-    UGameplayStatics::ApplyDamage(Nearest, FMath::Max(1.f, 30.f + Bonus.Damage), PC, &Target, nullptr);
+        UGameplayStatics::ApplyDamage(Enemy, FMath::Max(1.f, 30.f + Bonus.Damage), PC, &Target, nullptr);
+        if (--TargetsLeft == 0 || !IsValid(PC) || !IsValid(&Target))
+        {
+            break;
+        }
+    }
 }
 
 void AEnemyEncounter::HandleEnemyDeath(AActor* Enemy, AController* DamageInstigator)
@@ -388,12 +423,28 @@ void AEnemyEncounter::HandleEnemyDeath(AActor* Enemy, AController* DamageInstiga
 
 void AEnemyEncounter::HandlePlayerDeath(AActor* Actor, AController*)
 {
-    if (Actor != Player.Get())
+    ACharacter* Defeated = Player.Get();
+    if (Actor != Defeated || !IsValid(Defeated) || bPlayerDefeated)
     {
         return;
     }
     bPlayerDefeated = true;
     GetWorldTimerManager().ClearTimer(PulseHandle);
+    if (ULimbManagerComponent* Limbs = PlayerLimbs.Get())
+    {
+        Limbs->CancelPlacement();
+    }
+    Defeated->GetCharacterMovement()->StopMovementImmediately();
+    Defeated->GetCharacterMovement()->DisableMovement();
+    Defeated->SetActorEnableCollision(false);
+    Defeated->SetCanBeDamaged(false);
+    APlayerController* PC = Cast<APlayerController>(Defeated->GetController());
+    if (PC)
+    {
+        PC->StopMovement();
+        PC->SetIgnoreMoveInput(true);
+        PC->SetIgnoreLookInput(true);
+    }
     for (const auto& Pair : Enemies)
     {
         const ACharacter* Enemy = Pair.Key.Get();
@@ -402,13 +453,26 @@ void AEnemyEncounter::HandlePlayerDeath(AActor* Actor, AController*)
             AI->StopMovement();
         }
     }
-    OnPlayerDefeated.Broadcast();
-#if ENABLE_DRAW_DEBUG
-    if (bPrototypeAutoAttack && GEngine)
+    if (bShowDefeatScreen && PC && PC->IsLocalController())
     {
-        GEngine->AddOnScreenDebugMessage(88713, 5.f, FColor::Red, TEXT("Yenildin"));
+        ShowDefeatScreen(PC);
     }
-#endif
+    OnPlayerDefeated.Broadcast();
+}
+
+void AEnemyEncounter::ShowDefeatScreen(APlayerController* Controller)
+{
+    UEnemyDefeatWidget* Screen = CreateWidget<UEnemyDefeatWidget>(Controller);
+    if (Screen && Screen->AddToPlayerScreen(100))
+    {
+        DefeatWidget = Screen;
+        Screen->ActivateDefeatInput();
+    }
+}
+
+bool AEnemyEncounter::IsDefeatScreenVisible() const
+{
+    return IsValid(DefeatWidget) && DefeatWidget->IsInViewport();
 }
 
 int32 AEnemyEncounter::RequiredExperience() const

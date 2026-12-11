@@ -1,5 +1,9 @@
 # Modular Limb System
 
+Bir uzuv kartı seçtikten sonra ekrandaki numaralarla eşleşen **1–5** tuşları uyumlu ve boş yuvaya uzvu hemen takar. Sayısal tuş takımı da çalışır. Fareyle yuva seçildiğinde önizleme ve ayrı onay kullanılabilir.
+
+Yuva paneli C++ ile oluşturulur. Konumu `LimbUpgradeWidget.cpp` dosyasında, `ShowPlacement()` fonksiyonunun sonundaki `Side->SetAnchors()` satırından ayarlanır.
+
 Uzuv prototipini denemek için `/Game/TopDown/Lvl_TopDown` haritasında Play'e basın ve **L** tuşunu kullanın. Bir kart seçin, karakter üzerindeki numaralı işaretlerden veya sağdaki listeden bir yuva seçip önizlemeyi onaylayın. Escape yerleştirmeden kartlara döner veya kart ekranını kapatır. Yuva kalmadığında, limite ulaşıldığında veya katalogda uyumlu uzuv olmadığında ekran açılmaz.
 
 `BP_TopDownGameMode`, `BP_TopDownCharacter` karakterini oluşturur. Karakter Blueprint'inin **Components** panelindeki **LimbManager** bileşeni uzuv sistemini etkinleştirir. **Use Prototype Torso** ve **Enable Prototype Input** seçenekleri bileşenin **Details** panelindedir. Geçici L kontrolü Shipping derlemesinde bağlanmaz.
@@ -14,7 +18,9 @@ Uzuv prototipini denemek için `/Game/TopDown/Lvl_TopDown` haritasında Play'e b
 
 ## XP ve istatistik bağlantısı
 
-Beş yuva ilk kez dolduğunda gövde ikinci forma geçer ve takılı parçalar korunur. Tam dolu bir gövdede sonraki uzuv kartı, farklı bir uzvun yerine takılabilir. Beş kol, geliştirme ekranındaki ayrı birleşim seçeneğiyle tek kanada dönüşür. Bir kanat dört kolluk yer bıraktığı için ikinci kanadın beşinci kolu o ekranın kol ödülünden karşılanır. İki kanat sonraki geliştirmede bir Ejder Kanadına birleştirilebilir. Birleşim o geliştirme hakkını kullanır.
+Beş parça takıldığında gövde bir sonraki forma geçer ve bütün yuvalar boşalır. Ekranın üstündeki sayaç, şimdiye kadar takılan kol, bacak ve kafa toplamlarını gösterir. Form değişiminde gövdenin emdiği uzuvlar birleşim malzemesi olarak saklanır. Beş kol bir kanada, iki kanat bir Ejder Kanadına dönüşebilir. Birleşim o geliştirme hakkını kullanır.
+
+Kanat ve Ejder Kanadı sayaçları eldeki ve gövdeye emilmiş kanatları birlikte sayar. Birleşimde harcanan kanatlar toplamdan düşer. Evrimde karakterin eski mesh bileşenleri gizlenir. Yeni formda görünmesi gereken bir aksesuar varsa bileşenine `KeepOnLimbEvolution` etiketi verilebilir.
 
 **Q** yerdeyken kanat hamlesini tetikler. Tek kanat kısa bir süzülme, iki kanat daha yüksek bir sıçrayış, Ejder Kanadı daha güçlü bir hamle sağlar. Hamle değerleri, bekleme süresi, kanat modelleri ve evrilmiş gövde modeli **LimbManager → Evolution** altında düzenlenebilir.
 

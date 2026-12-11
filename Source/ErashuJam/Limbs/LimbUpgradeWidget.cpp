@@ -15,7 +15,12 @@
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Engine/Texture2D.h"
+#include "Engine/LocalPlayer.h"
+#include "Framework/Application/IInputProcessor.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Application/SlateUser.h"
 #include "GameFramework/PlayerController.h"
+#include "InputCoreTypes.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 
 #define LOCTEXT_NAMESPACE "LimbUpgrade"
@@ -28,9 +33,26 @@ const FLinearColor Green(.13f, .43f, .25f);
 const FLinearColor Red(.48f, .12f, .16f);
 const FLinearColor Yellow(.94f, .70f, .23f);
 
-UTextBlock* MakeText(UWidgetTree* Tree, const FText& Text, int32 Size, FLinearColor Color = TextColor)
+constexpr int32 SlotShortcutCount = 5;
+
+int32 FindSlotShortcut(const FKey& Key)
 {
-    UTextBlock* Label = Tree->ConstructWidget<UTextBlock>();
+    const FKey NumberKeys[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five };
+    const FKey NumpadKeys[] = { EKeys::NumPadOne, EKeys::NumPadTwo, EKeys::NumPadThree, EKeys::NumPadFour, EKeys::NumPadFive };
+    for (int32 Index = 0; Index < SlotShortcutCount; ++Index)
+    {
+        if (Key == NumberKeys[Index] || Key == NumpadKeys[Index])
+        {
+            return Index;
+        }
+    }
+    return INDEX_NONE;
+}
+
+UTextBlock* MakeText(UWidgetTree* Tree, const FText& Text, int32 Size, FLinearColor Color = TextColor,
+    FName Name = NAME_None)
+{
+    UTextBlock* Label = Tree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), Name);
     Label->SetText(Text);
     Label->SetColorAndOpacity(FSlateColor(Color));
     FSlateFontInfo Font = Label->GetFont();
@@ -129,6 +151,35 @@ UWidget* MakeIllustration(UWidgetTree* Tree, const FLimbData& Data)
 }
 }
 
+void ULimbCollectionWidget::NativeOnInitialized()
+{
+    Super::NativeOnInitialized();
+    SetVisibility(ESlateVisibility::HitTestInvisible);
+    UCanvasPanel* Root = WidgetTree->ConstructWidget<UCanvasPanel>();
+    WidgetTree->RootWidget = Root;
+    Counter = MakeText(WidgetTree, FText::GetEmpty(), 17, TextColor, TEXT("LimbCounter"));
+    UCanvasPanelSlot* Top = Root->AddChildToCanvas(MakePanel(WidgetTree, Counter, FMargin(14, 8)));
+    Top->SetAnchors(FAnchors(.5f, 0.f));
+    Top->SetAlignment(FVector2D(.5f, 0.f));
+    Top->SetPosition(FVector2D(0.f, 18.f));
+    Top->SetAutoSize(true);
+}
+
+void ULimbCollectionWidget::UpdateCounts(const ULimbManagerComponent& Manager)
+{
+    if (Counter)
+    {
+        Counter->SetText(FText::Format(LOCTEXT("CollectedLimbsAndWings",
+            "Form {0}  ·  Kol {1}  ·  Bacak {2}  ·  Kafa {3}  ·  Kanat {4}  ·  Ejder Kanadı {5}"),
+            FText::AsNumber(Manager.GetFormLevel()),
+            FText::AsNumber(Manager.GetCollectedLimbCount(ELimbType::Arm)),
+            FText::AsNumber(Manager.GetCollectedLimbCount(ELimbType::Leg)),
+            FText::AsNumber(Manager.GetCollectedLimbCount(ELimbType::Head)),
+            FText::AsNumber(Manager.CountOwnedType(ELimbType::Wing)),
+            FText::AsNumber(Manager.CountOwnedType(ELimbType::DragonWing))));
+    }
+}
+
 void ULimbUpgradeButton::BindAction(TFunction<void()> InAction)
 {
     Action = MoveTemp(InAction);
@@ -150,6 +201,27 @@ ULimbUpgradeWidget::ULimbUpgradeWidget(const FObjectInitializer& ObjectInitializ
     bSupportsActivationFocus = false;
 }
 
+class FLimbSlotShortcutInputProcessor : public IInputProcessor
+{
+public:
+    explicit FLimbSlotShortcutInputProcessor(ULimbUpgradeWidget* InWidget) : Widget(InWidget) {}
+
+    virtual void Tick(float, FSlateApplication&, TSharedRef<ICursor>) override {}
+
+    virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
+    {
+        ULimbUpgradeWidget* ActiveWidget = Widget.Get();
+        ULocalPlayer* LocalPlayer = ActiveWidget ? ActiveWidget->GetOwningLocalPlayer() : nullptr;
+        const TSharedPtr<FSlateUser> SlateUser = LocalPlayer ? LocalPlayer->GetSlateUser() : nullptr;
+        return ActiveWidget && ActiveWidget->IsActivated() && ActiveWidget->IsInViewport()
+            && SlateUser.IsValid() && static_cast<uint32>(SlateUser->GetUserIndex()) == Event.GetUserIndex()
+            && ActiveWidget->HandleSlotShortcut(Event);
+    }
+
+private:
+    TWeakObjectPtr<ULimbUpgradeWidget> Widget;
+};
+
 void ULimbUpgradeWidget::SetManager(ULimbManagerComponent* InManager)
 {
     Manager = InManager;
@@ -167,15 +239,71 @@ void ULimbUpgradeWidget::NativeOnActivated()
     {
         Manager->OnUpgradeChanged.AddUniqueDynamic(this, &ThisClass::Refresh);
     }
+    if (!SlotShortcutInput && FSlateApplication::IsInitialized())
+    {
+        SlotShortcutInput = MakeShared<FLimbSlotShortcutInputProcessor>(this);
+        FSlateApplication::Get().RegisterInputPreProcessor(SlotShortcutInput);
+    }
 }
 
 void ULimbUpgradeWidget::NativeOnDeactivated()
 {
+    UnregisterSlotShortcutInput();
     if (IsValid(Manager))
     {
         Manager->OnUpgradeChanged.RemoveDynamic(this, &ThisClass::Refresh);
     }
     Super::NativeOnDeactivated();
+}
+
+void ULimbUpgradeWidget::NativeDestruct()
+{
+    UnregisterSlotShortcutInput();
+    Super::NativeDestruct();
+}
+
+void ULimbUpgradeWidget::UnregisterSlotShortcutInput()
+{
+    if (SlotShortcutInput && FSlateApplication::IsInitialized())
+    {
+        FSlateApplication::Get().UnregisterInputPreProcessor(SlotShortcutInput);
+    }
+    SlotShortcutInput.Reset();
+}
+
+bool ULimbUpgradeWidget::HandleSlotShortcut(const FKeyEvent& Event)
+{
+    const int32 SlotIndex = FindSlotShortcut(Event.GetKey());
+    if (SlotIndex == INDEX_NONE || !IsValid(Manager) || Manager->GetSelectedOption() == INDEX_NONE)
+    {
+        return false;
+    }
+    const TArray<ULimbSlotComponent*> Slots = Manager->GetSlots();
+    if (!Event.IsRepeat() && Slots.IsValidIndex(SlotIndex))
+    {
+        Manager->PlaceSelectedLimbInEmptySlot(Slots[SlotIndex]->GetRuntimeId());
+    }
+    return true;
+}
+
+FReply ULimbUpgradeWidget::NativeOnPreviewKeyDown(const FGeometry& Geometry, const FKeyEvent& Event)
+{
+    if (HandleSlotShortcut(Event))
+    {
+        return FReply::Handled();
+    }
+    if (IsValid(Manager) && Manager->GetSelectedOption() != INDEX_NONE)
+    {
+        if (Event.GetKey() == EKeys::Enter)
+        {
+            if (!Event.IsRepeat())
+            {
+                Manager->ConfirmPlacement();
+            }
+            return FReply::Handled();
+        }
+    }
+    return Super::NativeOnPreviewKeyDown(Geometry, Event);
 }
 
 FReply ULimbUpgradeWidget::NativeOnKeyDown(const FGeometry& Geometry, const FKeyEvent& Event)
@@ -254,9 +382,7 @@ void ULimbUpgradeWidget::ShowCards()
     {
         const FText Label = Fusion == ELimbFusion::DragonWing
             ? LOCTEXT("FuseDragonWing", "2 kanadı Ejder Kanadına dönüştür")
-            : Manager->CountMountedType(ELimbType::Arm) == 5
-                ? LOCTEXT("FuseWing", "5 kolu kanada dönüştür")
-                : LOCTEXT("FuseSecondWing", "4 takılı kol + yeni kol ödülü ile ikinci kanadı oluştur");
+            : LOCTEXT("FuseWing", "5 kolu kanada dönüştür");
         Body->AddChildToVerticalBox(MakeButton(WidgetTree, Label, Green, [this]
         {
             Manager->ConfirmFusion();
@@ -289,7 +415,7 @@ void ULimbUpgradeWidget::ShowPlacement()
     const FLimbData& Data = Options[Selected];
     UVerticalBox* Panel = WidgetTree->ConstructWidget<UVerticalBox>();
     Panel->AddChildToVerticalBox(MakeText(WidgetTree, Data.DisplayName, 23));
-    Panel->AddChildToVerticalBox(MakeText(WidgetTree, LOCTEXT("SlotPrompt", "Bir bağlantı noktası seç"), 14));
+    Panel->AddChildToVerticalBox(MakeText(WidgetTree, LOCTEXT("SlotPrompt", "1–5: Boş yuvaya hemen tak"), 14));
     UScrollBox* List = WidgetTree->ConstructWidget<UScrollBox>();
     USizeBox* ListSize = WidgetTree->ConstructWidget<USizeBox>();
     ListSize->SetWidthOverride(222.f);
@@ -298,8 +424,10 @@ void ULimbUpgradeWidget::ShowPlacement()
     Panel->AddChildToVerticalBox(ListSize)->SetPadding(FMargin(0, 10, 0, 10));
 
     TArray<FVector2D> MarkerPositions;
-    for (const ULimbSlotComponent* LimbSlot : Manager->GetSlots())
+    const TArray<ULimbSlotComponent*> Slots = Manager->GetSlots();
+    for (int32 SlotIndex = 0; SlotIndex < Slots.Num(); ++SlotIndex)
     {
+        const ULimbSlotComponent* LimbSlot = Slots[SlotIndex];
         const FName Id = LimbSlot->GetRuntimeId();
         const bool bSelected = Manager->GetPreviewSlot() == Id;
         const bool bAvailable = Manager->CanPlaceUpgradeAt(Data, Id);
@@ -307,9 +435,12 @@ void ULimbUpgradeWidget::ShowPlacement()
         const FLinearColor Color = bSelected ? Yellow : bAvailable ? Green : Red;
         const FLinearColor Foreground = bSelected ? FLinearColor::Black : TextColor;
         const FText State = bSelected ? LOCTEXT("Selected", "Seçili") : bAvailable
-            ? (bOccupied ? LOCTEXT("Replace", "Değiştir") : LOCTEXT("Available", "Boş"))
+            ? LOCTEXT("Available", "Boş")
             : bOccupied ? LOCTEXT("Occupied", "Dolu") : LOCTEXT("Incompatible", "Uyumsuz");
-        const FText Label = FText::Format(LOCTEXT("SlotLabel", "{0} · {1}"), FText::FromName(Id), State);
+        const FText Number = FText::AsNumber(SlotIndex + 1);
+        const FText Label = SlotIndex < SlotShortcutCount
+            ? FText::Format(LOCTEXT("ShortcutSlotLabel", "{0} · {1} · {2}"), Number, FText::FromName(Id), State)
+            : FText::Format(LOCTEXT("SlotLabel", "{0} · {1}"), FText::FromName(Id), State);
         const auto Select = [this, Id, bAvailable]
         {
             if (bAvailable)
@@ -336,7 +467,7 @@ void ULimbUpgradeWidget::ShowPlacement()
             }
             MarkerPositions.Add(Position);
             ULimbUpgradeButton* Marker = MakeButton(WidgetTree,
-                FText::AsNumber(MarkerPositions.Num()), Color, Select, 12, Foreground);
+                Number, Color, Select, 12, Foreground);
             Marker->SetToolTipText(Label);
             UCanvasPanelSlot* MarkerSlot = Canvas->AddChildToCanvas(Marker);
             MarkerSlot->SetPosition(Position);
@@ -354,7 +485,7 @@ void ULimbUpgradeWidget::ShowPlacement()
         [this] { Manager->CancelPlacement(); }))->SetPadding(FMargin(0, 5, 0, 0));
 
     UCanvasPanelSlot* Side = Canvas->AddChildToCanvas(MakePanel(WidgetTree, Panel, FMargin(14)));
-    Side->SetAnchors(FAnchors(1.f, .5f));
+    Side->SetAnchors(FAnchors(.90f, .5f));
     Side->SetAlignment(FVector2D(1.f, .5f));
     Side->SetPosition(FVector2D(-18.f, 0.f));
     Side->SetAutoSize(true);

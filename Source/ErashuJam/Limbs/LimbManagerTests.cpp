@@ -2,14 +2,19 @@
 
 #include "LimbManagerComponent.h"
 
+#include "Components/StaticMeshComponent.h"
+#include "Components/TextBlock.h"
+#include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "Framework/Application/SlateApplication.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputKeyEventArgs.h"
 #include "Kismet/GameplayStatics.h"
 #include "LimbSlotComponent.h"
+#include "LimbUpgradeWidget.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -114,6 +119,8 @@ bool FLimbJamUpgradeTest::RunTest(const FString& Parameters)
         return false;
     }
     TestEqual(TEXT("Starting torso has five slots"), Manager->GetSlots().Num(), 5);
+    // The arena can earn its first XP reward before the automation test starts.
+    Manager->CancelPlacement();
     if (!TestTrue(TEXT("External level up opens the upgrade"), Manager->BeginLimbUpgrade()))
     {
         return false;
@@ -132,29 +139,39 @@ bool FLimbJamUpgradeTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Offer is a head, arm or leg"), Option.Type != ELimbType::Torso);
         TestEqual(TEXT("Any offered limb fits any empty default slot"), Manager->GetAvailableSlots(Option).Num(), 5);
     }
-    if (Slots.IsEmpty())
+    if (Slots.Num() < 5)
     {
-        AddError(TEXT("The first option has no compatible slot"));
+        AddError(TEXT("The first option has fewer than five compatible slots"));
         return false;
     }
+    const auto PressUpgradeKey = [](const FKey& Key)
+    {
+        const FKeyEvent Event(Key, FModifierKeysState(), 0u, false, 0, 0);
+        return FSlateApplication::Get().ProcessKeyDownEvent(Event);
+    };
     const FName SlotId = Slots[0]->GetRuntimeId();
+    const FName FifthSlotId = Slots[4]->GetRuntimeId();
     TestTrue(TEXT("Select a card"), Manager->SelectLimb(0));
-    TestTrue(TEXT("Preview a slot while paused"), Manager->PreviewLimb(SlotId));
+    TestTrue(TEXT("Mouse placement can still open a preview"), Manager->PreviewLimb(SlotId));
     TestFalse(TEXT("Preview leaves the slot empty"), Manager->IsSlotOccupied(SlotId));
     Manager->CancelPlacement();
     TestFalse(TEXT("Cancellation restores gameplay"), UGameplayStatics::IsGamePaused(World));
     TestFalse(TEXT("Cancellation leaves the slot empty"), Manager->IsSlotOccupied(SlotId));
+    TestTrue(TEXT("Fill the fifth slot before trying its shortcut"), Manager->AttachLimb(Options[0], FifthSlotId));
 
     if (!TestTrue(TEXT("Open another upgrade"), Manager->BeginLimbUpgrade()))
     {
         return false;
     }
     TestTrue(TEXT("Select a new card"), Manager->SelectLimb(0));
-    TestTrue(TEXT("Preview again"), Manager->PreviewLimb(SlotId));
-    TestTrue(TEXT("Commit the preview"), Manager->ConfirmPlacement());
-    TestTrue(TEXT("Commit occupies the slot"), Manager->IsSlotOccupied(SlotId));
+    FSlateApplication::Get().SetUserFocusToGameViewport(0, EFocusCause::SetDirectly);
+    TestTrue(TEXT("Number five is recognized while paused"), PressUpgradeKey(EKeys::Five));
+    TestTrue(TEXT("The occupied fifth slot leaves the upgrade open"), UGameplayStatics::IsGamePaused(World));
+    TestTrue(TEXT("Numpad one is recognized without widget focus"), PressUpgradeKey(EKeys::NumPadOne));
+    TestTrue(TEXT("The shortcut mounts the limb without Enter"), Manager->IsSlotOccupied(SlotId));
     TestEqual(TEXT("Commit keeps all slots on the starting torso"), Manager->GetSlots().Num(), 5);
     TestFalse(TEXT("Commit restores gameplay"), UGameplayStatics::IsGamePaused(World));
+    TestTrue(TEXT("Remove the fifth slot fixture"), Manager->RemoveLimb(FifthSlotId));
 
     TestTrue(TEXT("Pause gameplay independently of the upgrade"), Controller->SetPause(true));
     TestTrue(TEXT("An external level up can open while already paused"), Manager->BeginLimbUpgrade());
@@ -162,26 +179,77 @@ bool FLimbJamUpgradeTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("The pre-existing pause survives cancellation"), UGameplayStatics::IsGamePaused(World));
     Controller->SetPause(false);
 
-    Controller->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::L, IE_Pressed, 1.f));
-    Controller->PlayerTick(1.f / 60.f);
-    TestEqual(TEXT("L opens the prototype upgrade through player input"), Manager->GetCurrentOptions().Num(), 3);
-    Manager->CancelPlacement();
-    Controller->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::L, IE_Released, 0.f));
-
-    const ULimbDataAsset* ArmAsset = nullptr;
-    for (const ULimbDataAsset* Asset : Manager->Catalog)
+    if (Manager->bEnablePrototypeInput)
     {
-        if (IsValid(Asset) && Asset->Data.Type == ELimbType::Arm)
-        {
-            ArmAsset = Asset;
-            break;
-        }
+        Controller->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::L, IE_Pressed, 1.f));
+        Controller->PlayerTick(1.f / 60.f);
+        TestEqual(TEXT("L opens the prototype upgrade through player input"), Manager->GetCurrentOptions().Num(), 3);
+        Manager->CancelPlacement();
+        Controller->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::L, IE_Released, 0.f));
     }
-    if (!TestNotNull(TEXT("An arm is available for evolution"), ArmAsset))
+
+    const auto FindAsset = [Manager](ELimbType Type) -> const ULimbDataAsset*
+    {
+        for (const ULimbDataAsset* Asset : Manager->Catalog)
+        {
+            if (IsValid(Asset) && Asset->Data.Type == Type)
+            {
+                return Asset;
+            }
+        }
+        return nullptr;
+    };
+    const ULimbDataAsset* ArmAsset = FindAsset(ELimbType::Arm);
+    const ULimbDataAsset* LegAsset = FindAsset(ELimbType::Leg);
+    const ULimbDataAsset* HeadAsset = FindAsset(ELimbType::Head);
+    if (!TestNotNull(TEXT("An arm is available for evolution"), ArmAsset)
+        || !TestNotNull(TEXT("A leg is available for evolution"), LegAsset)
+        || !TestNotNull(TEXT("A head is available for evolution"), HeadAsset))
     {
         return false;
     }
     Manager->RemoveLimb(SlotId);
+    const int32 ArmsBefore = Manager->GetCollectedLimbCount(ELimbType::Arm);
+    const int32 LegsBefore = Manager->GetCollectedLimbCount(ELimbType::Leg);
+    const int32 HeadsBefore = Manager->GetCollectedLimbCount(ELimbType::Head);
+    UStaticMeshComponent* OriginalBodyMesh = NewObject<UStaticMeshComponent>(Pawn);
+    OriginalBodyMesh->SetStaticMesh(Manager->PrototypeTorsoMesh);
+    OriginalBodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    OriginalBodyMesh->SetupAttachment(Pawn->GetRootComponent());
+    OriginalBodyMesh->RegisterComponent();
+    const ULimbDataAsset* MixedParts[] = { ArmAsset, ArmAsset, ArmAsset, LegAsset, HeadAsset };
+    for (int32 Index = 0; Index < 5; ++Index)
+    {
+        TestTrue(TEXT("Equip a limb for the first evolution"),
+            Manager->AttachLimb(MixedParts[Index]->Data, Slots[Index]->GetRuntimeId()));
+    }
+    TestEqual(TEXT("Five mixed limbs evolve the form"), Manager->GetFormLevel(), 2);
+    TestEqual(TEXT("Evolution frees all five slots"), Manager->GetAvailableSlots(ArmAsset->Data).Num(), 5);
+    TestEqual(TEXT("Arm total survives evolution"), Manager->GetCollectedLimbCount(ELimbType::Arm), ArmsBefore + 3);
+    TestEqual(TEXT("Leg total survives evolution"), Manager->GetCollectedLimbCount(ELimbType::Leg), LegsBefore + 1);
+    TestEqual(TEXT("Head total survives evolution"), Manager->GetCollectedLimbCount(ELimbType::Head), HeadsBefore + 1);
+    TestEqual(TEXT("Absorbed legs no longer grant movement stats"), Manager->GetLimbModifiers().MovementSpeed, 0.f);
+    TestFalse(TEXT("Evolution hides the original static body mesh"), OriginalBodyMesh->IsVisible());
+    TArray<UUserWidget*> CollectionWidgets;
+    UWidgetBlueprintLibrary::GetAllWidgetsOfClass(World, CollectionWidgets, ULimbCollectionWidget::StaticClass());
+    if (TestEqual(TEXT("The collected-limb HUD remains visible in gameplay"), CollectionWidgets.Num(), 1))
+    {
+        UTextBlock* Counter = Cast<UTextBlock>(CollectionWidgets[0]->GetWidgetFromName(TEXT("LimbCounter")));
+        if (TestNotNull(TEXT("The HUD contains the limb counter"), Counter))
+        {
+            const FString Label = Counter->GetText().ToString();
+            TestTrue(TEXT("The HUD shows separate collected arm, leg and head totals"),
+                Label.Contains(FString::Printf(TEXT("Kol %d"), ArmsBefore + 3))
+                && Label.Contains(FString::Printf(TEXT("Bacak %d"), LegsBefore + 1))
+                && Label.Contains(FString::Printf(TEXT("Kafa %d"), HeadsBefore + 1)));
+        }
+    }
+    TInlineComponentArray<UStaticMeshComponent*> Visuals(Pawn);
+    TestTrue(TEXT("The new form has a visible torso mesh"), Visuals.ContainsByPredicate([&](const UStaticMeshComponent* Mesh)
+    {
+        return Mesh->GetStaticMesh() == Manager->EvolvedTorsoMesh && Mesh->IsVisible();
+    }));
+
     const auto FillWithArms = [&]
     {
         for (const ULimbSlotComponent* Slot : Manager->GetSlots())
@@ -193,36 +261,26 @@ bool FLimbJamUpgradeTest::RunTest(const FString& Parameters)
         }
     };
     FillWithArms();
-    TestEqual(TEXT("Five limbs evolve the form"), Manager->GetFormLevel(), 2);
-    TestEqual(TEXT("Form evolution preserves the five arms"), Manager->CountMountedType(ELimbType::Arm), 5);
-    TestEqual(TEXT("Five arms unlock optional wing fusion"), Manager->GetAvailableFusion(), ELimbFusion::Wing);
-    TestTrue(TEXT("Open the full-body upgrade screen"), Manager->BeginLimbUpgrade());
-    const ULimbSlotComponent* ReplacementSlot = Manager->GetSlots()[0];
-    const auto& Visuals = ReplacementSlot->GetAttachChildren();
-    USceneComponent* OriginalVisual = Visuals.IsEmpty() ? nullptr : Visuals[0];
-    if (TestNotNull(TEXT("The occupied slot has its original visual"), OriginalVisual))
-    {
-        TestTrue(TEXT("A full body can preview a replacement"), Manager->SelectLimb(0)
-            && Manager->PreviewLimb(ReplacementSlot->GetRuntimeId()));
-        TestFalse(TEXT("The original visual is hidden during replacement preview"), OriginalVisual->IsVisible());
-        Manager->CancelPlacement();
-        TestTrue(TEXT("Cancel restores the original visual"), OriginalVisual->IsVisible());
-        TestTrue(TEXT("Reopen the evolution screen"), Manager->BeginLimbUpgrade());
-    }
+    TestEqual(TEXT("The next five limbs trigger a second evolution"), Manager->GetFormLevel(), 3);
+    TestEqual(TEXT("Stored arms unlock wing fusion"), Manager->GetAvailableFusion(), ELimbFusion::Wing);
+    TestTrue(TEXT("Open the upgrade for stored-arm fusion"), Manager->BeginLimbUpgrade());
     TestTrue(TEXT("Confirm the first wing"), Manager->ConfirmFusion());
-    TestEqual(TEXT("The first wing consumes five arms"), Manager->CountMountedType(ELimbType::Arm), 0);
+    TestEqual(TEXT("Fusion keeps the lifetime arm count"), Manager->GetCollectedLimbCount(ELimbType::Arm), ArmsBefore + 8);
     TestEqual(TEXT("First wing occupies a single slot"), Manager->CountMountedType(ELimbType::Wing), 1);
+    TestEqual(TEXT("The owned wing count includes an equipped wing"), Manager->CountOwnedType(ELimbType::Wing), 1);
 
     FillWithArms();
-    TestEqual(TEXT("Only four arms fit beside the wing"), Manager->CountMountedType(ELimbType::Arm), 4);
-    TestTrue(TEXT("Open an upgrade for the fifth arm reward"), Manager->BeginLimbUpgrade());
-    TestTrue(TEXT("Fuse the fifth arm reward without discarding the first wing"), Manager->ConfirmFusion());
-    TestEqual(TEXT("Both wings are equipped"), Manager->CountMountedType(ELimbType::Wing), 2);
+    TestEqual(TEXT("The third evolution clears the equipped wing"), Manager->CountMountedType(ELimbType::Wing), 0);
+    TestEqual(TEXT("The owned wing count keeps an absorbed wing"), Manager->CountOwnedType(ELimbType::Wing), 1);
+    TestTrue(TEXT("Open an upgrade for the second wing"), Manager->BeginLimbUpgrade());
+    TestTrue(TEXT("Fuse the second wing from stored arms"), Manager->ConfirmFusion());
     TestTrue(TEXT("Open an upgrade for the dragon-wing fusion"), Manager->BeginLimbUpgrade());
     TestEqual(TEXT("Two wings unlock dragon-wing fusion"), Manager->GetAvailableFusion(), ELimbFusion::DragonWing);
     TestTrue(TEXT("Confirm the dragon wing"), Manager->ConfirmFusion());
     TestEqual(TEXT("Dragon wing replaces both wings"), Manager->CountMountedType(ELimbType::DragonWing), 1);
     TestEqual(TEXT("Both regular wings were consumed"), Manager->CountMountedType(ELimbType::Wing), 0);
+    TestEqual(TEXT("Consumed regular wings no longer count as owned"), Manager->CountOwnedType(ELimbType::Wing), 0);
+    TestEqual(TEXT("The resulting dragon wing counts as owned"), Manager->CountOwnedType(ELimbType::DragonWing), 1);
     TestTrue(TEXT("Dragon wing activates the aerial move"), Manager->ActivateWingAbility());
     TestFalse(TEXT("Aerial move respects cooldown"), Manager->ActivateWingAbility());
     return true;

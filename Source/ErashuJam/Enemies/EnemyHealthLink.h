@@ -16,7 +16,7 @@ class UEnemyHealthLink : public UActorComponent
 
 public:
     FEnemyHealthDied OnDied;
-    bool Connect(TSubclassOf<UActorComponent> HealthClass, bool bInstallIfMissing);
+    bool Connect(TSubclassOf<UActorComponent> HealthClass, float MissingHealthOverride);
     void ScaleStartingHealth(float Scale);
     bool IsDead() const { return bDead; }
 

@@ -23,7 +23,7 @@ const FNumericProperty* FindDamageParameter(UFunction* Function)
 }
 }
 
-bool UEnemyHealthLink::Connect(TSubclassOf<UActorComponent> HealthClass, bool bInstallIfMissing)
+bool UEnemyHealthLink::Connect(TSubclassOf<UActorComponent> HealthClass, float MissingHealthOverride)
 {
     if (IsValid(Health))
     {
@@ -34,7 +34,7 @@ bool UEnemyHealthLink::Connect(TSubclassOf<UActorComponent> HealthClass, bool bI
         return false;
     }
     UActorComponent* Component = GetOwner()->GetComponentByClass(HealthClass);
-    const bool bAdded = !Component && bInstallIfMissing;
+    const bool bAdded = !Component;
     if (bAdded)
     {
         Component = NewObject<UActorComponent>(GetOwner(), HealthClass);
@@ -59,7 +59,8 @@ bool UEnemyHealthLink::Connect(TSubclassOf<UActorComponent> HealthClass, bool bI
         if (Max && Current && Max->IsFloatingPoint() && Current->IsFloatingPoint())
         {
             void* MaxValue = Max->ContainerPtrToValuePtr<void>(Health);
-            const double StartingHealth = FMath::Max(1.0, Max->GetFloatingPointPropertyValue(MaxValue));
+            const double StartingHealth = MissingHealthOverride > 0.f
+                ? MissingHealthOverride : FMath::Max(1.0, Max->GetFloatingPointPropertyValue(MaxValue));
             Max->SetFloatingPointPropertyValue(MaxValue, StartingHealth);
             Current->SetFloatingPointPropertyValue(Current->ContainerPtrToValuePtr<void>(Health), StartingHealth);
         }

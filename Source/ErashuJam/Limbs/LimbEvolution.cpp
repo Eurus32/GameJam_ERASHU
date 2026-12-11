@@ -7,28 +7,42 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "LimbSlotComponent.h"
 
-bool ULimbManagerComponent::IsBodyComplete() const
+int32 ULimbManagerComponent::GetCollectedLimbCount(ELimbType Type) const
 {
-    const TArray<ULimbSlotComponent*> BodySlots = GetSlots();
-    return !BodySlots.IsEmpty() && !BodySlots.ContainsByPredicate([this](const ULimbSlotComponent* Slot)
-    {
-        return !IsSlotOccupied(Slot->GetRuntimeId());
-    });
+    return CollectedLimbs.FindRef(Type);
 }
 
-void ULimbManagerComponent::CheckFormEvolution()
+bool ULimbManagerComponent::EvolveIfReady()
 {
-    if (FormLevel != 1 || AttachedLimbs.Num() < 5 || !IsBodyComplete())
+    if (AttachedLimbs.Num() < 5)
     {
-        return;
+        return false;
     }
 
-    FormLevel = 2;
-    if (UStaticMeshComponent* Torso = Cast<UStaticMeshComponent>(PrototypeTorso); Torso && IsValid(EvolvedTorsoMesh))
+    TArray<FName> SlotsToClear;
+    AttachedLimbs.GetKeys(SlotsToClear);
+    for (FName SlotId : SlotsToClear)
     {
-        Torso->SetStaticMesh(EvolvedTorsoMesh);
+        ++StoredLimbs.FindOrAdd(AttachedLimbs.FindChecked(SlotId).Data.Type);
+        DestroyMountedLimb(SlotId);
     }
-    OnFormEvolved.Broadcast(FormLevel);
+
+    ++FormLevel;
+    UStaticMesh* FormMesh = (FormLevel % 2 != 0 && IsValid(AdvancedTorsoMesh))
+        ? AdvancedTorsoMesh.Get() : EvolvedTorsoMesh.Get();
+    if (IsValid(FormMesh))
+    {
+        if (UStaticMeshComponent* Torso = Cast<UStaticMeshComponent>(PrototypeTorso))
+        {
+            Torso->SetStaticMesh(FormMesh);
+            HideOriginalBodyMeshes();
+        }
+        else
+        {
+            SetupPrototypeTorso(FormMesh);
+        }
+    }
+    return true;
 }
 
 int32 ULimbManagerComponent::CountMountedType(ELimbType Type) const
@@ -41,34 +55,51 @@ int32 ULimbManagerComponent::CountMountedType(ELimbType Type) const
     return Count;
 }
 
+int32 ULimbManagerComponent::CountOwnedType(ELimbType Type) const
+{
+    return CountMountedType(Type) + StoredLimbs.FindRef(Type);
+}
+
 ELimbFusion ULimbManagerComponent::GetAvailableFusion() const
 {
     const auto CanFuse = [this](ELimbType Source, int32 Required, const FLimbData& Result, ELimbType ResultType)
     {
-        if (Result.Type != ResultType || CountMountedType(Source) < Required)
-        {
-            return false;
-        }
-        for (const auto& Pair : AttachedLimbs)
-        {
-            if (Pair.Value.Data.Type == Source && IsCompatible(Result, Pair.Key))
-            {
-                return true;
-            }
-        }
-        return false;
+        const int32 MountedNeeded = FMath::Max(0, Required - StoredLimbs.FindRef(Source));
+        return Result.Type == ResultType && CountMountedType(Source) >= MountedNeeded
+            && !FindFusionDestination(Result, Source, MountedNeeded).IsNone();
     };
 
     if (CanFuse(ELimbType::Wing, 2, DragonWingResult, ELimbType::DragonWing))
     {
         return ELimbFusion::DragonWing;
     }
-    // The equipped wing occupies the fifth slot. The current arm reward can
-    // supply the fifth ingredient without replacing that wing first.
-    const bool bIncludesArmReward = CountMountedType(ELimbType::Wing) == 1 && IsBodyComplete()
-        && Options.ContainsByPredicate([](const FLimbData& Data) { return Data.Type == ELimbType::Arm; });
-    return CanFuse(ELimbType::Arm, bIncludesArmReward ? 4 : 5, WingResult, ELimbType::Wing)
+    return CanFuse(ELimbType::Arm, 5, WingResult, ELimbType::Wing)
         ? ELimbFusion::Wing : ELimbFusion::None;
+}
+
+FName ULimbManagerComponent::FindFusionDestination(const FLimbData& Result, ELimbType Source, int32 MountedNeeded) const
+{
+    FName EmptySlot;
+    for (const ULimbSlotComponent* Slot : GetSlots())
+    {
+        const FName Id = Slot->GetRuntimeId();
+        if (!IsCompatible(Result, Id))
+        {
+            continue;
+        }
+        if (const FAttachedLimb* Existing = AttachedLimbs.Find(Id))
+        {
+            if (MountedNeeded > 0 && Existing->Data.Type == Source)
+            {
+                return Id;
+            }
+        }
+        else if (EmptySlot.IsNone() && AttachedLimbs.Num() - MountedNeeded < MaxLimbs)
+        {
+            EmptySlot = Id;
+        }
+    }
+    return EmptySlot;
 }
 
 bool ULimbManagerComponent::ConfirmFusion()
@@ -82,30 +113,37 @@ bool ULimbManagerComponent::ConfirmFusion()
     const bool bDragon = Fusion == ELimbFusion::DragonWing;
     const ELimbType SourceType = bDragon ? ELimbType::Wing : ELimbType::Arm;
     const FLimbData& Result = bDragon ? DragonWingResult : WingResult;
-    const int32 Required = bDragon ? 2 : FMath::Min(5, CountMountedType(ELimbType::Arm));
-    TArray<FName> Sources;
-    FName Destination;
-    for (const ULimbSlotComponent* Slot : GetSlots())
-    {
-        const FName Id = Slot->GetRuntimeId();
-        const FAttachedLimb* Existing = AttachedLimbs.Find(Id);
-        if (Existing && Existing->Data.Type == SourceType)
-        {
-            Sources.Add(Id);
-            if (Destination.IsNone() && IsCompatible(Result, Id))
-            {
-                Destination = Id;
-            }
-        }
-    }
-
-    if (Sources.Num() < Required || Destination.IsNone())
+    const int32 Required = bDragon ? 2 : 5;
+    const int32 StoredUsed = FMath::Min(Required, StoredLimbs.FindRef(SourceType));
+    const int32 MountedNeeded = Required - StoredUsed;
+    const FName Destination = FindFusionDestination(Result, SourceType, MountedNeeded);
+    if (Destination.IsNone())
     {
         return false;
     }
-    Sources.RemoveSingle(Destination);
-    Sources.SetNum(Required - 1);
-    Sources.Add(Destination);
+    TArray<FName> Sources;
+    if (IsSlotOccupied(Destination))
+    {
+        Sources.Add(Destination);
+    }
+    for (const ULimbSlotComponent* Slot : GetSlots())
+    {
+        if (Sources.Num() == MountedNeeded)
+        {
+            break;
+        }
+        const FName Id = Slot->GetRuntimeId();
+        const FAttachedLimb* Existing = AttachedLimbs.Find(Id);
+        if (Id != Destination && Existing && Existing->Data.Type == SourceType)
+        {
+            Sources.Add(Id);
+        }
+    }
+
+    if (Sources.Num() != MountedNeeded)
+    {
+        return false;
+    }
     UMeshComponent* Visual = CreateVisual(Result, Slots.FindChecked(Destination), false);
     if (!IsValid(Visual))
     {
@@ -119,6 +157,7 @@ bool ULimbManagerComponent::ConfirmFusion()
     {
         DestroyMountedLimb(Source);
     }
+    StoredLimbs.FindOrAdd(SourceType) -= StoredUsed;
     FAttachedLimb& Limb = AttachedLimbs.Add(Destination);
     Limb.Data = Result;
     Limb.Mesh = Visual;

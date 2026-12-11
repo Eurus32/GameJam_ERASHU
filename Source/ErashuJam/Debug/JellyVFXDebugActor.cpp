@@ -53,10 +53,10 @@ void AJellyVFXDebugActor::TryBindInput()
 		return;
 	}
 
-	InputComponent->BindKey(EKeys::One, IE_Pressed, this, &AJellyVFXDebugActor::PlaySplat);
-	InputComponent->BindKey(EKeys::Two, IE_Pressed, this, &AJellyVFXDebugActor::PlayAttack);
-	InputComponent->BindKey(EKeys::Three, IE_Pressed, this, &AJellyVFXDebugActor::PlayHit);
-	InputComponent->BindKey(EKeys::Four, IE_Pressed, this, &AJellyVFXDebugActor::PlayUpgrade);
+	InputComponent->BindKey(EKeys::Six, IE_Pressed, this, &AJellyVFXDebugActor::PlaySplat);
+	InputComponent->BindKey(EKeys::Seven, IE_Pressed, this, &AJellyVFXDebugActor::PlayAttack);
+	InputComponent->BindKey(EKeys::Eight, IE_Pressed, this, &AJellyVFXDebugActor::PlayHit);
+	InputComponent->BindKey(EKeys::Nine, IE_Pressed, this, &AJellyVFXDebugActor::PlayUpgrade);
 
 	// Do not swallow the number keys in case gameplay also uses them.
 	InputComponent->bBlockInput = false;
@@ -65,7 +65,7 @@ void AJellyVFXDebugActor::TryBindInput()
 		Binding.bConsumeInput = false;
 	}
 
-	UE_LOG(LogTemp, Log, TEXT("JellyVFXDebug: keys 1-4 bound (Splat / Attack / Hit / Upgrade)."));
+	UE_LOG(LogTemp, Log, TEXT("JellyVFXDebug: keys 6-9 bound (Splat / Attack / Hit / Upgrade)."));
 }
 
 void AJellyVFXDebugActor::PlaySplat()

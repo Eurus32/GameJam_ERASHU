@@ -57,6 +57,7 @@ ULimbManagerComponent::ULimbManagerComponent()
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Cone(TEXT("/Engine/BasicShapes/Cone.Cone"));
     PrototypeTorsoMesh = Cube.Object;
     EvolvedTorsoMesh = Sphere.Object;
+    AdvancedTorsoMesh = Cube.Object;
     WingResult.Id = TEXT("Wing");
     WingResult.Type = ELimbType::Wing;
     WingResult.StaticMesh = Cone.Object;
@@ -91,7 +92,7 @@ void ULimbManagerComponent::BeginPlay()
     }
     if (bUsePrototypeTorso)
     {
-        SetupPrototypeTorso();
+        SetupPrototypeTorso(PrototypeTorsoMesh);
     }
     if (Slots.IsEmpty())
     {
@@ -130,10 +131,14 @@ void ULimbManagerComponent::EndPlay(const EEndPlayReason::Type Reason)
     {
         PrototypeTorso->DestroyComponent();
     }
-    if (HiddenCharacterMesh.IsValid())
+    for (const TWeakObjectPtr<UMeshComponent>& HiddenMesh : HiddenBodyMeshes)
     {
-        HiddenCharacterMesh->SetVisibility(true);
+        if (UMeshComponent* Mesh = HiddenMesh.Get())
+        {
+            Mesh->SetVisibility(true);
+        }
     }
+    HiddenBodyMeshes.Reset();
     for (const auto& Pair : Slots)
     {
         if (IsValid(Pair.Value))
@@ -152,18 +157,31 @@ void ULimbManagerComponent::EndPlay(const EEndPlayReason::Type Reason)
     Super::EndPlay(Reason);
 }
 
-void ULimbManagerComponent::SetupPrototypeTorso()
+void ULimbManagerComponent::SetupPrototypeTorso(UStaticMesh* Mesh)
 {
     FLimbData RootVisual;
-    RootVisual.StaticMesh = PrototypeTorsoMesh;
+    RootVisual.StaticMesh = Mesh;
     RootVisual.AttachmentTransform = PrototypeTorsoTransform;
     PrototypeTorso = CreateVisual(RootVisual, GetOwner()->GetRootComponent(), false);
-    if (ACharacter* Character = Cast<ACharacter>(GetOwner()); PrototypeTorso && Character)
+    HideOriginalBodyMeshes();
+}
+
+void ULimbManagerComponent::HideOriginalBodyMeshes()
+{
+    if (!IsValid(PrototypeTorso))
     {
-        if (USkeletalMeshComponent* Mesh = Character->GetMesh(); Mesh && Mesh->IsVisible())
+        return;
+    }
+    // Some player Blueprints use extra static meshes to render their original body.
+    static const FName KeepOnLimbEvolution(TEXT("KeepOnLimbEvolution"));
+    TInlineComponentArray<UMeshComponent*> BodyMeshes(GetOwner());
+    for (UMeshComponent* BodyMesh : BodyMeshes)
+    {
+        if (IsValid(BodyMesh) && BodyMesh != PrototypeTorso && BodyMesh->IsVisible()
+            && !BodyMesh->ComponentHasTag(KeepOnLimbEvolution))
         {
-            HiddenCharacterMesh = Mesh;
-            Mesh->SetVisibility(false);
+            HiddenBodyMeshes.AddUnique(BodyMesh);
+            BodyMesh->SetVisibility(false);
         }
     }
 }
@@ -187,6 +205,11 @@ void ULimbManagerComponent::HandleControllerChanged(APawn*, AController*, AContr
 
 void ULimbManagerComponent::SetInputController(APlayerController* Controller)
 {
+    if (CollectionWidget && CollectionWidget->GetOwningPlayer() != Controller)
+    {
+        CollectionWidget->RemoveFromParent();
+        CollectionWidget = nullptr;
+    }
     if (InputController.IsValid() && LimbInput)
     {
         InputController->PopInputComponent(LimbInput);
@@ -194,6 +217,14 @@ void ULimbManagerComponent::SetInputController(APlayerController* Controller)
     InputController.Reset();
     if (Controller)
     {
+        if (!CollectionWidget && Controller->GetLocalPlayer() && Controller->GetLocalPlayer()->ViewportClient)
+        {
+            CollectionWidget = CreateWidget<ULimbCollectionWidget>(Controller);
+            if (CollectionWidget && CollectionWidget->AddToPlayerScreen(60))
+            {
+                CollectionWidget->UpdateCounts(*this);
+            }
+        }
         if (!LimbInput)
         {
             LimbInput = NewObject<UInputComponent>(GetOwner());
@@ -338,10 +369,6 @@ bool ULimbManagerComponent::IsCompatible(const FLimbData& Data, FName SlotId) co
 
 bool ULimbManagerComponent::CanPlaceUpgradeAt(const FLimbData& Data, FName SlotId) const
 {
-    if (const FAttachedLimb* Existing = AttachedLimbs.Find(SlotId))
-    {
-        return IsBodyComplete() && Existing->Data.Id != Data.Id && IsCompatible(Data, SlotId);
-    }
     return CanAttachLimb(Data, SlotId);
 }
 
@@ -446,12 +473,6 @@ bool ULimbManagerComponent::PreviewLimb(FName SlotId)
     if (IsValid(PreviewMesh))
     {
         PreviewSlot = SlotId;
-        if (const FAttachedLimb* Existing = AttachedLimbs.Find(SlotId); Existing && IsValid(Existing->Mesh)
-            && Existing->Mesh->IsVisible())
-        {
-            HiddenPreviewOccupant = Existing->Mesh;
-            Existing->Mesh->SetVisibility(false);
-        }
     }
     OnUpgradeChanged.Broadcast();
     return IsValid(PreviewMesh);
@@ -470,6 +491,22 @@ bool ULimbManagerComponent::ConfirmPlacement()
         return false;
     }
     PreviewMesh = nullptr;
+    FinishUpgrade(true, LimbId);
+    return true;
+}
+
+bool ULimbManagerComponent::PlaceSelectedLimbInEmptySlot(FName SlotId)
+{
+    if (!bUpgradeOpen || !Options.IsValidIndex(SelectedOption))
+    {
+        return false;
+    }
+    const FLimbData& Data = Options[SelectedOption];
+    const FName LimbId = Data.Id;
+    if (!MountLimb(Data, SlotId, nullptr))
+    {
+        return false;
+    }
     FinishUpgrade(true, LimbId);
     return true;
 }
@@ -496,11 +533,6 @@ void ULimbManagerComponent::ClearPreview()
         PreviewMesh->DestroyComponent();
     }
     PreviewMesh = nullptr;
-    if (HiddenPreviewOccupant.IsValid())
-    {
-        HiddenPreviewOccupant->SetVisibility(true);
-    }
-    HiddenPreviewOccupant.Reset();
     PreviewSlot = NAME_None;
 }
 
@@ -592,7 +624,7 @@ UMeshComponent* ULimbManagerComponent::CreateVisual(const FLimbData& Data, UScen
 
 bool ULimbManagerComponent::MountLimb(const FLimbData& Data, FName SlotId, UMeshComponent* ExistingVisual)
 {
-    if (!(ExistingVisual ? CanPlaceUpgradeAt(Data, SlotId) : CanAttachLimb(Data, SlotId)))
+    if (!CanAttachLimb(Data, SlotId))
     {
         return false;
     }
@@ -607,10 +639,10 @@ bool ULimbManagerComponent::MountLimb(const FLimbData& Data, FName SlotId, UMesh
     {
         Skeletal->SetComponentTickEnabled(true);
     }
-    DestroyMountedLimb(SlotId);
     FAttachedLimb& Limb = AttachedLimbs.Add(SlotId);
     Limb.Data = Data;
     Limb.Mesh = Visual;
+    ++CollectedLimbs.FindOrAdd(Data.Type);
     return true;
 }
 
@@ -656,6 +688,7 @@ bool ULimbManagerComponent::RemoveLimb(FName SlotId)
 
 void ULimbManagerComponent::RecalculateCharacterStats()
 {
+    const bool bEvolved = EvolveIfReady();
     CurrentModifiers = FLimbStats();
     for (const auto& Pair : AttachedLimbs)
     {
@@ -671,7 +704,14 @@ void ULimbManagerComponent::RecalculateCharacterStats()
             AppliedSpeedBonus = Movement->MaxWalkSpeed - BaseSpeed;
         }
     }
-    CheckFormEvolution();
+    if (CollectionWidget)
+    {
+        CollectionWidget->UpdateCounts(*this);
+    }
+    if (bEvolved)
+    {
+        OnFormEvolved.Broadcast(FormLevel);
+    }
     OnStatsChanged.Broadcast(CurrentModifiers);
 }
 
@@ -720,18 +760,6 @@ TArray<FLimbData> ULimbManagerComponent::GenerateLimbOptions() const
     }
 
     TArray<FLimbData> Result;
-    if (CountMountedType(ELimbType::Wing) == 1 && CountMountedType(ELimbType::Arm) == 4 && IsBodyComplete())
-    {
-        const int32 ArmIndex = Candidates.IndexOfByPredicate([](const FLimbData* Data)
-        {
-            return Data->Type == ELimbType::Arm;
-        });
-        if (ArmIndex != INDEX_NONE)
-        {
-            Result.Add(*Candidates[ArmIndex]);
-            Candidates.RemoveAtSwap(ArmIndex);
-        }
-    }
     while (Result.Num() < 3 && !Candidates.IsEmpty())
     {
         double TotalWeight = 0.;

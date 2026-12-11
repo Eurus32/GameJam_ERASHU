@@ -7,6 +7,23 @@
 
 class ULimbManagerComponent;
 class UCanvasPanel;
+class UTextBlock;
+class IInputProcessor;
+
+UCLASS()
+class ULimbCollectionWidget : public UUserWidget
+{
+    GENERATED_BODY()
+
+public:
+    void UpdateCounts(const ULimbManagerComponent& Manager);
+
+protected:
+    virtual void NativeOnInitialized() override;
+
+private:
+    UPROPERTY() TObjectPtr<UTextBlock> Counter;
+};
 
 UCLASS()
 class ULimbUpgradeButton : public UButton
@@ -38,10 +55,16 @@ protected:
 
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
+    virtual void NativeDestruct() override;
+    virtual FReply NativeOnPreviewKeyDown(const FGeometry& Geometry, const FKeyEvent& Event) override;
     virtual FReply NativeOnKeyDown(const FGeometry& Geometry, const FKeyEvent& Event) override;
 
 private:
+    friend class FLimbSlotShortcutInputProcessor;
     UPROPERTY() TObjectPtr<UCanvasPanel> Canvas;
+    TSharedPtr<IInputProcessor> SlotShortcutInput;
+    bool HandleSlotShortcut(const FKeyEvent& Event);
+    void UnregisterSlotShortcutInput();
     UFUNCTION() void Refresh();
     void ShowCards();
     void ShowPlacement();

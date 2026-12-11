@@ -1,4 +1,4 @@
-// Debug-only helper: plays the jelly VFX on the player pawn with number keys 1-4.
+// Debug-only helper: plays the jelly VFX on the player pawn with number keys 6-9.
 
 #pragma once
 
@@ -10,10 +10,10 @@ class UNiagaraSystem;
 
 /**
  * Spawned automatically by UJellyVFXDebugSubsystem in Game/PIE worlds (never in Shipping).
- *   1 = NS_Jelly_Splat   (at feet)
- *   2 = NS_Jelly_Attack  (at center, facing pawn forward)
- *   3 = NS_Jelly_Hit     (at center)
- *   4 = NS_Jelly_Upgrade (at feet)
+ *   6 = NS_Jelly_Splat   (at feet)
+ *   7 = NS_Jelly_Attack  (at center, facing pawn forward)
+ *   8 = NS_Jelly_Hit     (at center)
+ *   9 = NS_Jelly_Upgrade (at feet)
  */
 UCLASS(NotPlaceable, Transient)
 class ERASHUJAM_API AJellyVFXDebugActor : public AActor

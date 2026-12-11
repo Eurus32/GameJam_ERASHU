@@ -14,8 +14,9 @@ bool UEnemyEncounterSubsystem::DoesSupportWorldType(EWorldType::Type WorldType) 
 void UEnemyEncounterSubsystem::OnWorldBeginPlay(UWorld& World)
 {
     Super::OnWorldBeginPlay(World);
+    const FName MapName(*UGameplayStatics::GetCurrentLevelName(&World));
     if (World.GetNetMode() == NM_Client
-        || UGameplayStatics::GetCurrentLevelName(&World) != TEXT("Level_TP_Beyza")
+        || !AutoStartMaps.Contains(MapName)
         || TActorIterator<AEnemyEncounter>(&World))
     {
         return;
