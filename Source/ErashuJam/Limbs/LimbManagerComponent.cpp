@@ -1100,6 +1100,16 @@ void ULimbManagerComponent::RecalculateCharacterStats()
     }
 }
 
+void ULimbManagerComponent::UpdateLegClearance(ACharacter& Character)
+{
+    UCapsuleComponent* Capsule = Character.GetCapsuleComponent();
+    const float ShapeScale = Capsule->GetShapeScale();
+    if (ShapeScale <= UE_SMALL_NUMBER)
+    {
+        OnAllSlotsFilled.Broadcast();
+    }
+}
+
 TArray<ULimbSlotComponent*> ULimbManagerComponent::GetAvailableSlots(const FLimbData& Data) const
 {
     return GetSlots().FilterByPredicate([this, &Data](const ULimbSlotComponent* Slot)
