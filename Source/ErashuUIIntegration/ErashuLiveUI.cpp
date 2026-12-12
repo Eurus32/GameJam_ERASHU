@@ -1,0 +1,842 @@
+#include "ErashuLiveUI.h"
+#include "Modules/ModuleManager.h"
+#include "Limbs/LimbManagerComponent.h"
+#include "Limbs/LimbSlotComponent.h"
+#include "Enemies/EnemyEncounter.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Engine/Font.h"
+#include "Components/TextBlock.h"
+#include "Components/RichTextBlock.h"
+#include "Components/Image.h"
+#include "Components/InputComponent.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "Engine/GameInstance.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/Character.h"
+#include "Kismet/GameplayStatics.h"
+#include "EnhancedInputSubsystems.h"
+#include "InputMappingContext.h"
+#include "UObject/UnrealType.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Application/IInputProcessor.h"
+#include "Framework/Application/SlateUser.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "InputModifiers.h"
+#include "InputAction.h"
+#include "Input/CommonUIActionRouterBase.h"
+#include "Engine/Texture2D.h"
+#include "EnhancedPlayerInput.h"
+#include "Blueprint/WidgetBlueprintLibrary.h"
+#include "Engine/LocalPlayer.h"
+#include "UObject/UObjectIterator.h"
+#include "GameFramework/GameUserSettings.h"
+#include "Engine/Engine.h"
+IMPLEMENT_MODULE(FDefaultModuleImpl, ErashuUIIntegration)
+namespace Live
+{
+TMap<FName, FAttachedLimb> Attached(ULimbManagerComponent *M)
+{
+    if (!M)
+        return {};
+    if (auto *P = FindFProperty<FMapProperty>(M->GetClass(), "AttachedLimbs"))
+        if (auto *Value = CastField<FStructProperty>(P->ValueProp))
+            if (CastField<FNameProperty>(P->KeyProp) && Value->Struct->GetFName() == "AttachedLimb" &&
+                Value->GetSize() == sizeof(FAttachedLimb))
+                return *P->ContainerPtrToValuePtr<TMap<FName, FAttachedLimb>>(M);
+    return {};
+}
+FString TypeName(ELimbType T)
+{
+    switch (T)
+    {
+    case ELimbType::Arm:
+        return TEXT("Kol");
+    case ELimbType::Leg:
+        return TEXT("Bacak");
+    case ELimbType::Head:
+        return TEXT("Kafa");
+    case ELimbType::Wing:
+        return TEXT("Kanat");
+    case ELimbType::DragonWing:
+        return TEXT("Ejder Kanadı");
+    default:
+        return TEXT("Gövde");
+    }
+}
+FText SlotName(FName Id)
+{
+    FString S = Id.ToString();
+    return FText::FromString(S.Contains("Shoulder_L")   ? TEXT("Sol omuz")
+                             : S.Contains("Shoulder_R") ? TEXT("Sağ omuz")
+                             : S.Contains("Bottom_L")   ? TEXT("Sol alt")
+                             : S.Contains("Bottom_R")   ? TEXT("Sağ alt")
+                             : S.Contains("Top")        ? TEXT("Üst bağlantı")
+                                                        : S);
+}
+FErashuLimbDefinition Definition(const FLimbData &D, bool Selectable)
+{
+    FErashuLimbDefinition L;
+    L.Id = D.Id;
+    L.Name = D.DisplayName.IsEmpty() ? FText::FromString(TypeName(D.Type)) : D.DisplayName;
+    L.Description = FText::FromString(D.Description.ToString() +
+                                      FString::Printf(TEXT("\nHasar +%.0f · Hız +%.0f · Can +%.0f"), D.Modifiers.Damage,
+                                                      D.Modifiers.MovementSpeed, D.Modifiers.Health));
+    L.Kind = FName(*TypeName(D.Type));
+    L.SkeletalMesh = D.SkeletalMesh;
+    L.StaticMesh = D.SkeletalMesh ? nullptr : D.StaticMesh.Get();
+    L.RelativeTransform = D.AttachmentTransform;
+    L.bSelectable = Selectable;
+    return L;
+}
+void Number(UObject *O, FName N, double V)
+{
+    if (O)
+        if (auto *P = FindFProperty<FDoubleProperty>(O->GetClass(), N))
+            P->SetPropertyValue_InContainer(O, V);
+}
+double Number(UObject *O, FName N)
+{
+    if (O)
+        if (auto *P = FindFProperty<FNumericProperty>(O->GetClass(), N))
+            return P->IsFloatingPoint() ? P->GetFloatingPointPropertyValue(P->ContainerPtrToValuePtr<void>(O))
+                                        : P->GetSignedIntPropertyValue(P->ContainerPtrToValuePtr<void>(O));
+    return 0;
+}
+void Text(UUserWidget *W, FName N, const FString &Value)
+{
+    if (!W)
+        return;
+    auto *T = W->GetWidgetFromName(N);
+    if (auto *R = Cast<URichTextBlock>(T))
+        R->SetText(FText::FromString(Value));
+    else if (auto *B = Cast<UTextBlock>(T))
+        B->SetText(FText::FromString(Value));
+}
+} // namespace Live
+UErashuLiveLimbWidget::UErashuLiveLimbWidget(const FObjectInitializer &I) : Super(I)
+{
+    bUseNativeLayout = false;
+    bSupportsActivationFocus = true;
+}
+TSharedRef<SWidget> UErashuLiveLimbWidget::RebuildWidget()
+{
+    if (!Assembly && Manager)
+    {
+        Assembly = CreateWidget<UErashuAssemblyPanel>(GetOwningPlayer());
+        Assembly->bLiveSession = true;
+        Assembly->SourceActor = Manager->GetOwner();
+        auto *Data = NewObject<UErashuAnatomyDefinition>(Assembly);
+        Data->HiddenBodyBones.Empty();
+        Data->NewPartsPerVisit = 1;
+        auto Mounted = Live::Attached(Manager);
+        for (auto &P : Mounted)
+        {
+            Assembly->InitialLoadout.Add(P.Key, P.Value.Data.Id);
+            Data->Limbs.Add(Live::Definition(P.Value.Data, false));
+        }
+        for (const auto &D : Manager->GetCurrentOptions())
+        {
+            auto L = Live::Definition(D, true);
+            for (auto *S : Manager->GetUpgradeSlots(D))
+                L.AllowedSlots.Add(S->GetRuntimeId());
+            Data->Limbs.RemoveAll([&](const auto &Old) { return Old.Id == L.Id; });
+            Data->Limbs.Add(L);
+        }
+        for (auto *S : Manager->GetSlots())
+        {
+            FErashuMountDefinition M;
+            M.Id = S->GetRuntimeId();
+            M.Label = FText::FromString(
+                FString::Printf(TEXT("%d · %s"), Data->Mounts.Num() + 1, *Live::SlotName(M.Id).ToString()));
+            auto T = S->GetComponentTransform().GetRelativeTransform(Manager->GetOwner()->GetActorTransform());
+            M.LocalPosition = T.GetLocation() + FVector(0, 0, 100);
+            M.Rotation = T.Rotator();
+            Data->Mounts.Add(M);
+        }
+        Assembly->SessionDefinition = Data;
+        Assembly->OnSelection = [this](FName Id) {
+            if (Manager)
+            {
+                auto Options = Manager->GetCurrentOptions();
+                int32 I = Options.IndexOfByPredicate([Id](const auto &D) { return D.Id == Id; });
+                if (I != INDEX_NONE)
+                    Manager->SelectLimb(I);
+            }
+        };
+        Assembly->ValidateSession = [this](FName Id, FName Mount, FText &Error) {
+            if (!Manager)
+            {
+                Error = FText::FromString(TEXT("Oyuncu bağlantısı kayboldu."));
+                return false;
+            }
+            for (auto &D : Manager->GetCurrentOptions())
+                if (D.Id == Id && Manager->CanPlaceUpgradeAt(D, Mount))
+                    return true;
+            Error = FText::FromString(TEXT("Bu bağlantı dolu veya bu uzva uygun değil."));
+            return false;
+        };
+        Assembly->CommitSession = [this](const auto &Draft, FText &Error) { return Commit(Draft, Error); };
+        Assembly->OnExit = [this]() {
+            if (Manager)
+                Manager->CancelPlacement();
+        };
+        auto Fusion = Manager->GetAvailableFusion();
+        if (Fusion != ELimbFusion::None)
+        {
+            Assembly->FusionLabel =
+                Fusion == ELimbFusion::Wing ? TEXT("5 kol: Kanat birleşimi") : TEXT("2 kanat: Ejder Kanadı");
+            Assembly->OnFusion = [this]() {
+                if (Manager)
+                    ConfirmFusion();
+            };
+        }
+    }
+    return Assembly ? Assembly->TakeWidget() : Super::RebuildWidget();
+}
+bool UErashuLiveLimbWidget::Commit(const TMap<FName, FName> &Draft, FText &Error)
+{
+    if (!Manager || bCommitting)
+        return false;
+    auto Existing = Live::Attached(Manager);
+    int32 Added = 0;
+    FName Slot, Id;
+    for (auto &P : Existing)
+        if (Draft.FindRef(P.Key) != P.Value.Data.Id)
+        {
+            Error = FText::FromString(TEXT("Takılı uzuvlar bu geliştirme sırasında değiştirilemez."));
+            return false;
+        }
+    for (auto &P : Draft)
+        if (!Existing.Contains(P.Key))
+        {
+            ++Added;
+            Slot = P.Key;
+            Id = P.Value;
+        }
+    if (Added != 1)
+    {
+        Error = FText::FromString(TEXT("Bir yeni uzuv ve boş bağlantı seç."));
+        return false;
+    }
+    auto Options = Manager->GetCurrentOptions();
+    int32 I = Options.IndexOfByPredicate([Id](const auto &D) { return D.Id == Id; });
+    if (I == INDEX_NONE || !Manager->CanPlaceUpgradeAt(Options[I], Slot))
+    {
+        Error = FText::FromString(TEXT("Geliştirme seçeneği artık geçerli değil."));
+        return false;
+    }
+    TGuardValue<bool> Guard(bCommitting, true);
+    if (!Manager->SelectLimb(I) || !Manager->PreviewLimb(Slot) || !Manager->ConfirmPlacement())
+    {
+        Error = FText::FromString(TEXT("Uzuv takılamadı. Seçimin korunuyor."));
+        return false;
+    }
+    return true;
+}
+bool UErashuLiveLimbWidget::ConfirmFusion()
+{
+    if (!Manager || Manager->GetAvailableFusion() == ELimbFusion::None)
+        return false;
+    Manager->BackToOptions();
+    return Manager->ConfirmFusion();
+}
+class FLiveSlotShortcuts : public IInputProcessor
+{
+    TWeakObjectPtr<UErashuLiveLimbWidget> Widget;
+
+  public:
+    explicit FLiveSlotShortcuts(UErashuLiveLimbWidget *W) : Widget(W) {}
+    virtual void Tick(float, FSlateApplication &, TSharedRef<ICursor>) override {}
+    virtual bool HandleKeyDownEvent(FSlateApplication &, const FKeyEvent &E) override
+    {
+        return Widget.IsValid() && Widget->HandleSlotShortcut(E);
+    }
+};
+bool UErashuLiveLimbWidget::QuickAttach(int32 I)
+{
+    if (!Manager || !Assembly || Assembly->HasOpenDialog() || !IsActivated())
+        return false;
+    if (Manager->GetSelectedOption() == INDEX_NONE)
+    {
+        auto O = Manager->GetCurrentOptions();
+        FName Id = Assembly->GetSelectedPart();
+        int32 Choice = O.IndexOfByPredicate([Id](const auto &D) { return D.Id == Id; });
+        if (Choice == INDEX_NONE || !Manager->SelectLimb(Choice))
+            return false;
+    }
+    auto Slots = Manager->GetSlots();
+    return Slots.IsValidIndex(I) && Manager->PlaceSelectedLimbInEmptySlot(Slots[I]->GetRuntimeId());
+}
+bool UErashuLiveLimbWidget::HandleSlotShortcut(const FKeyEvent &E)
+{
+    if (!IsActivated() || !IsInViewport() || !Manager || !Assembly || Assembly->HasOpenDialog() ||
+        Manager->GetSelectedOption() == INDEX_NONE)
+        return false;
+    auto User = GetOwningLocalPlayer() ? GetOwningLocalPlayer()->GetSlateUser() : nullptr;
+    if (!User || uint32(User->GetUserIndex()) != E.GetUserIndex())
+        return false;
+    const FKey Keys[] = {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five};
+    const FKey Numpad[] = {EKeys::NumPadOne, EKeys::NumPadTwo, EKeys::NumPadThree, EKeys::NumPadFour,
+                           EKeys::NumPadFive};
+    for (int32 I = 0; I < 5; ++I)
+        if (E.GetKey() == Keys[I] || E.GetKey() == Numpad[I])
+        {
+            if (!E.IsRepeat())
+                QuickAttach(I);
+            return true;
+        }
+    return false;
+}
+void UErashuLiveLimbWidget::RemoveShortcuts()
+{
+    if (ShortcutInput && FSlateApplication::IsInitialized())
+        FSlateApplication::Get().UnregisterInputPreProcessor(ShortcutInput);
+    ShortcutInput.Reset();
+}
+void UErashuLiveLimbWidget::NativeOnActivated()
+{
+    // Custom layout owns its modal-aware shortcuts; gameplay's native layout stays untouched.
+    UCommonActivatableWidget::NativeOnActivated();
+    if (!ShortcutInput && FSlateApplication::IsInitialized())
+    {
+        ShortcutInput = MakeShared<FLiveSlotShortcuts>(this);
+        FSlateApplication::Get().RegisterInputPreProcessor(ShortcutInput);
+    }
+
+    if (Assembly)
+    {
+        Assembly->BeginEditing();
+        Assembly->FocusInspection();
+    }
+}
+void UErashuLiveLimbWidget::NativeTick(const FGeometry &G, float D)
+{
+    Super::NativeTick(G, D);
+    if (FocusDelay > 0)
+    {
+        FocusDelay -= D;
+        if (FocusDelay <= 0 && Assembly)
+            Assembly->FocusInspection();
+    }
+}
+void UErashuLiveLimbWidget::NativeOnDeactivated()
+{
+    if (Assembly && Assembly->Preview)
+        Assembly->Preview->SetActive(false);
+    RemoveShortcuts();
+    UCommonActivatableWidget::NativeOnDeactivated();
+}
+TOptional<FUIInputConfig> UErashuLiveLimbWidget::GetDesiredInputConfig() const
+{
+    return FUIInputConfig(ECommonInputMode::Menu, EMouseCaptureMode::NoCapture, EMouseLockMode::DoNotLock, false);
+}
+FReply UErashuLiveLimbWidget::NativeOnPreviewKeyDown(const FGeometry &G, const FKeyEvent &E)
+{
+    if (E.GetKey() == EKeys::Escape && Assembly)
+    {
+        RequestBack();
+        return FReply::Handled();
+    }
+    return FReply::Unhandled();
+}
+bool UErashuLiveLimbWidget::RequestBack()
+{
+    return Assembly && Assembly->HandleBack();
+}
+void UErashuLiveLimbWidget::NativeDestruct()
+{
+    RemoveShortcuts();
+    if (Assembly && Assembly->Preview)
+        Assembly->Preview->Destroy();
+    Super::NativeDestruct();
+}
+AErashuLiveUI::AErashuLiveUI()
+{
+    CookDependencies = GetDefault<AErashuUIHost>()->CookDependencies;
+    PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.bTickEvenWhenPaused = true;
+}
+void AErashuLiveUI::BeginPlay()
+{
+    Super::BeginPlay();
+    Connect();
+}
+void AErashuLiveUI::Connect()
+{
+    auto *PC = UGameplayStatics::GetPlayerController(this, 0);
+    if (!PC || !PC->IsLocalController() || !PC->GetPawn())
+        return;
+    TActorIterator<AEnemyEncounter> It(GetWorld());
+    AEnemyEncounter *E = It ? *It : nullptr;
+    if (!E)
+        return;
+    auto *L = PC->GetPawn()->FindComponentByClass<ULimbManagerComponent>();
+    if (!L)
+        return;
+    Controller = PC;
+    Pawn = PC->GetPawn();
+    Limbs = L;
+    Encounter = E;
+    PreviousUpgradeClass = L->UpgradeWidgetClass;
+    L->UpgradeWidgetClass = UErashuLiveLimbWidget::StaticClass();
+    OriginalDamage = E->EnemyDamage;
+    L->OnUpgradeFinished.AddDynamic(this, &ThisClass::UpgradeFinished);
+    E->OnProgressChanged.AddDynamic(this, &ThisClass::Progress);
+    E->OnPlayerDefeated.AddDynamic(this, &ThisClass::Defeated);
+    auto *Preferences = GetGameInstance()->GetSubsystem<UErashuUISubsystem>();
+    Preferences->OnSettingsApplied.AddDynamic(this, &ThisClass::SettingsApplied);
+    Overlay = CreateWidget<UErashuWorkbenchOverlay>(PC);
+    Overlay->bLiveSession = true;
+    Overlay->OnLiveAction = [this](FName A) {
+        if (A == "Upgrade")
+            OpenUpgrade();
+        else if (A == "Retry")
+            StartRun();
+    };
+    Overlay->AddToPlayerScreen(20);
+    for (FName Name : {"ArenaPreview", "PreviewBody", "PlayerHalo", "DebugPanel"})
+        if (auto *W = Overlay->Legacy->GetWidgetFromName(Name))
+            W->SetVisibility(ESlateVisibility::Collapsed);
+    // The sandbox key handler must defer live-gameplay keys to the bridge and player controller.
+    if (auto *Flag = FindFProperty<FBoolProperty>(Overlay->Legacy->GetClass(), "LiveSession"))
+        Flag->SetPropertyValue_InContainer(Overlay->Legacy, true);
+    Live::Text(Overlay->Legacy, "Version", TEXT("GAME JAM  /  CANLI OYUN"));
+    UIInput = NewObject<UInputComponent>(this);
+    UIInput->Priority = 100;
+    UIInput->RegisterComponent();
+    PC->PushInputComponent(UIInput);
+    ApplyInput();
+    SetMenuMode(true);
+    LastPage = 0;
+    UpdateHUD();
+    if (Preferences->bResumeAfterTravel)
+    {
+        Preferences->bResumeAfterTravel = false;
+        Overlay->ShowScreen(1);
+    }
+}
+void AErashuLiveUI::SetMenuMode(bool Menu)
+{
+    auto *PC = Controller.Get();
+    if (!PC || !Overlay)
+        return;
+    if (auto *Router = ULocalPlayer::GetSubsystem<UCommonUIActionRouterBase>(PC->GetLocalPlayer()))
+        Router->SetActiveUIInputConfig(
+            FUIInputConfig(Menu ? ECommonInputMode::Menu : ECommonInputMode::All,
+                           Menu ? EMouseCaptureMode::NoCapture : EMouseCaptureMode::CaptureDuringMouseDown,
+                           EMouseLockMode::DoNotLock, false),
+            this);
+    if (Menu)
+    {
+        if (!UGameplayStatics::IsGamePaused(this))
+            bOwnsPause = PC->SetPause(true);
+        FInputModeUIOnly M;
+        M.SetWidgetToFocus(Overlay->TakeWidget());
+        PC->SetInputMode(M);
+        PC->bShowMouseCursor = true;
+    }
+    else
+    {
+        if (bOwnsPause)
+        {
+            PC->SetPause(false);
+            bOwnsPause = false;
+        }
+        FInputModeGameAndUI M;
+        M.SetHideCursorDuringCapture(false);
+        M.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+        PC->SetInputMode(M);
+        PC->bShowMouseCursor = true;
+        FSlateApplication::Get().SetAllUserFocusToGameViewport();
+    }
+}
+void AErashuLiveUI::StartRun()
+{
+    if (!Overlay)
+        return;
+    Overlay->ShowScreen(1);
+}
+void AErashuLiveUI::OpenPause()
+{
+    if (Overlay && Overlay->GetScreen() == 1 && !UGameplayStatics::IsGamePaused(this))
+        Overlay->ShowScreen(2);
+    else if (Overlay && Overlay->GetScreen() == 2)
+        Overlay->ShowScreen(1);
+}
+void AErashuLiveUI::OpenUpgrade()
+{
+#if !UE_BUILD_SHIPPING
+    if (Overlay && Overlay->GetScreen() == 1 && Limbs.IsValid() && !UGameplayStatics::IsGamePaused(this))
+        Limbs->BeginLimbUpgrade();
+#endif
+}
+void AErashuLiveUI::Progress(int32 Level, int32 XP, int32 Required)
+{
+    if (!Overlay)
+        return;
+    auto *H = Cast<UUserWidget>(Overlay->Legacy->GetWidgetFromName("HUD"));
+    Live::Text(H, "LevelText", FString::Printf(TEXT("SEVİYE %02d"), Level));
+    Live::Text(H, "XPLabel", FString::Printf(TEXT("%d / %d XP"), XP, Required));
+    Live::Number(H, "XPGoal", Required > 0 ? double(XP) / Required : 0);
+}
+void AErashuLiveUI::Defeated()
+{
+    if (!Overlay)
+        return;
+    // Retain the gameplay-owned defeat widget and its public visibility/restart contract.
+    // Its presentation is replaced by our CommonUI screen; no gameplay class is edited.
+    if (Encounter.IsValid())
+        if (auto *P = FindFProperty<FObjectPropertyBase>(Encounter->GetClass(), "DefeatWidget"))
+            if (auto *W = Cast<UUserWidget>(P->GetObjectPropertyValue_InContainer(Encounter.Get())))
+            {
+                DefeatShell = W;
+                ShellOpacity = W->GetRenderOpacity();
+                ShellVisibility = W->GetVisibility();
+                W->SetRenderOpacity(0);
+                W->SetVisibility(ESlateVisibility::HitTestInvisible);
+            }
+    GetGameInstance()->GetSubsystem<UErashuUISubsystem>()->bResumeAfterTravel = true;
+    Overlay->ShowScreen(4);
+    Live::Text(Overlay->Legacy, "EndCaption",
+               FString::Printf(TEXT("SEVİYE %d · FORM %d"), Encounter.IsValid() ? Encounter->GetEncounterLevel() : 1,
+                               Limbs.IsValid() ? Limbs->GetFormLevel() : 1));
+    SetMenuMode(true);
+}
+void AErashuLiveUI::UpgradeFinished(bool Placed, FName Id)
+{
+    if (Overlay)
+        SetMenuMode(Overlay->GetScreen() != 1);
+    if (Placed && Overlay)
+    {
+        auto *H = Cast<UUserWidget>(Overlay->Legacy->GetWidgetFromName("HUD"));
+        Live::Text(H, "ToastText", TEXT("BEDENİN DEĞİŞTİ"));
+        Live::Number(H, "ToastRemaining", 2.6);
+        Live::Number(H, "AcquirePulse", 1);
+        GetGameInstance()->GetSubsystem<UErashuUISubsystem>()->TestAudio("Interface");
+    }
+    UpdateHUD();
+}
+void AErashuLiveUI::Tick(float D)
+{
+    Super::Tick(D);
+    double Now = FPlatformTime::Seconds();
+    if (Now < NextPoll)
+        return;
+    NextPoll = Now + .06;
+    if (!Overlay)
+    {
+        Connect();
+        return;
+    }
+    int32 Page = Overlay->GetScreen();
+    if (Page != LastPage)
+    {
+        if (Page == 1)
+        {
+            if (LastPage == 4 || (LastPage == 0 && bHasRun))
+            {
+                GetGameInstance()->GetSubsystem<UErashuUISubsystem>()->bResumeAfterTravel = true;
+                SetMenuMode(false);
+                UGameplayStatics::OpenLevel(this, FName(*UGameplayStatics::GetCurrentLevelName(this)));
+                return;
+            }
+            if (!bHasRun)
+            {
+                bHasRun = true;
+                auto *P = GetGameInstance()->GetSubsystem<UErashuUISubsystem>();
+                P->StartNewRun();
+                if (Encounter.IsValid())
+                    Encounter->EnemyDamage = OriginalDamage * P->GetDamageMultiplier();
+            }
+            SetMenuMode(false);
+        }
+        else if (Page != 3)
+            SetMenuMode(true);
+        LastPage = Page;
+    }
+    if (Page == 1)
+        if (auto *Focus = FindFProperty<FBoolProperty>(Overlay->Legacy->GetClass(), "NeedFocus"))
+            Focus->SetPropertyValue_InContainer(Overlay->Legacy, false);
+    // Keep the old prototype counter hidden only while our live HUD exists.
+    for (TObjectIterator<UUserWidget> It; It; ++It)
+        if (It->GetWorld() == GetWorld() && It->GetClass()->GetFName() == "LimbCollectionWidget")
+        {
+            if (!HiddenCounters.Contains(*It))
+                HiddenCounters.Add(*It, It->GetVisibility());
+            It->SetVisibility(ESlateVisibility::Collapsed);
+        }
+    UpdateHUD();
+}
+void AErashuLiveUI::UpdateHUD()
+{
+    if (!Overlay || !Pawn.IsValid())
+        return;
+    auto *H = Cast<UUserWidget>(Overlay->Legacy->GetWidgetFromName("HUD"));
+    if (!H)
+        return;
+    TInlineComponentArray<UActorComponent *> Components(Pawn.Get());
+    for (auto *C : Components)
+    {
+        if (!FindFProperty<FNumericProperty>(C->GetClass(), "CurrentHealth") ||
+            !FindFProperty<FNumericProperty>(C->GetClass(), "MaxHealth"))
+            continue;
+        double HP = Live::Number(C, "CurrentHealth"), Max = Live::Number(C, "MaxHealth");
+        if (HealthPrevious >= 0 && HP < HealthPrevious)
+            Live::Number(H, "DamagePulse", 1);
+        HealthPrevious = HP;
+        Live::Number(H, "Health", Max > 0 ? FMath::Clamp(HP / Max, 0., 1.) : 0);
+        Live::Text(H, "HealthValue", FString::Printf(TEXT("%.0f / %.0f"), FMath::Max(0., HP), Max));
+        break;
+    }
+    if (Encounter.IsValid())
+    {
+        int32 Level = Encounter->GetEncounterLevel(),
+              Required = Encounter->StartingExperienceRequired + FMath::Max(0, Level - 1) * Encounter->ExperienceGrowth;
+        Progress(Level, Encounter->GetExperience(), Required);
+    }
+    if (Limbs.IsValid())
+    {
+        auto Owned = Live::Attached(Limbs.Get());
+        auto Slots = Limbs->GetSlots();
+        auto *Zero = H->GetWidgetFromName("Slot0");
+        auto *Canvas = Zero ? Cast<UCanvasPanel>(Zero->GetParent()) : nullptr;
+        if (Canvas && !H->GetWidgetFromName("Slot5"))
+        {
+            auto *Image = H->WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), "Slot5");
+            Image->SetVisibility(ESlateVisibility::HitTestInvisible);
+            auto *S = Canvas->AddChildToCanvas(Image);
+            S->SetPosition(FVector2D(1750, 949));
+            S->SetSize(FVector2D(62, 62));
+        }
+        if (Canvas && !H->GetWidgetFromName("BodyCaptionCounts"))
+        {
+            auto *T = H->WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), "BodyCaptionCounts");
+            T->SetFont(FSlateFontInfo(
+                LoadObject<UFont>(nullptr, TEXT("/Game/UIUX/Revision2/Fonts/BodySans_Font.BodySans_Font")), 16));
+            T->SetColorAndOpacity(FSlateColor(FLinearColor(.6, .7, .66)));
+            T->SetVisibility(ESlateVisibility::HitTestInvisible);
+            auto *S = Canvas->AddChildToCanvas(T);
+            if (auto *Back = H->GetWidgetFromName("LimbBack"))
+                if (auto *BS = Cast<UCanvasPanelSlot>(Back->Slot))
+                    BS->SetSize(FVector2D(BS->GetSize().X, 142));
+            S->SetPosition(FVector2D(1350, 1018));
+            S->SetSize(FVector2D(480, 26));
+        }
+        for (int32 I = 0; I <= 5; ++I)
+        {
+            auto *Image = Cast<UImage>(H->GetWidgetFromName(FName(*FString::Printf(TEXT("Slot%d"), I))));
+            if (!Image)
+                continue;
+            if (auto *S = Cast<UCanvasPanelSlot>(Image->Slot))
+                S->SetPosition(FVector2D(1350 + I * 80, 949));
+            if (I == 0)
+                continue;
+            FString Icon = "T_Empty";
+            UTexture2D *Provided = nullptr;
+            if (Slots.IsValidIndex(I - 1))
+                if (auto *A = Owned.Find(Slots[I - 1]->GetRuntimeId()))
+                {
+                    Provided = A->Data.Icon;
+                    Icon = A->Data.Type == ELimbType::Leg   ? "T_Leg"
+                           : A->Data.Type == ELimbType::Arm ? "T_Arm"
+                                                            : "T_Torso";
+                }
+            Image->SetBrushFromTexture(
+                Provided ? Provided : LoadObject<UTexture2D>(nullptr, *(TEXT("/Game/UIUX/Revision2/Art/") + Icon)),
+                false);
+        }
+        Live::Text(H, "BodyCaption",
+                   FString::Printf(TEXT("FORM %d · %d/%d UZUV"), Limbs->GetFormLevel(), Owned.Num(), Slots.Num()));
+        Live::Text(
+            H, "BodyCaptionCounts",
+            FString::Printf(TEXT("Kol %d · Bacak %d · Kafa %d · Kanat %d · Ejder %d"),
+                            Limbs->GetCollectedLimbCount(ELimbType::Arm), Limbs->GetCollectedLimbCount(ELimbType::Leg),
+                            Limbs->GetCollectedLimbCount(ELimbType::Head), Limbs->CountOwnedType(ELimbType::Wing),
+                            Limbs->CountOwnedType(ELimbType::DragonWing)));
+    }
+
+    auto *P = GetGameInstance()->GetSubsystem<UErashuUISubsystem>();
+    if (!P->Committed.DamageFlash)
+        Live::Number(H, "DamagePulse", 0);
+}
+void AErashuLiveUI::SettingsApplied(const FErashuPreferences &)
+{
+    ApplyInput();
+}
+void AErashuLiveUI::ApplyInput()
+{
+    auto *PC = Controller.Get();
+    if (!PC || !UIInput)
+        return;
+    auto *Pref = GetGameInstance()->GetSubsystem<UErashuUISubsystem>();
+    UIInput->KeyBindings.Empty();
+    auto &K = Pref->Committed.Keys;
+    UIInput->BindKey(K.FindRef("Pause"), IE_Pressed, this, &ThisClass::OpenPause).bExecuteWhenPaused = true;
+#if !UE_BUILD_SHIPPING
+    UIInput->BindKey(K.FindRef("Assembly"), IE_Pressed, this, &ThisClass::OpenUpgrade);
+#endif
+    auto *Sub = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer());
+    if (!Sub || !Sub->GetPlayerInput())
+        return;
+    if (SourceContexts.IsEmpty())
+    {
+        for (TObjectIterator<UInputMappingContext> It; It; ++It)
+        {
+            int32 Priority = 0;
+            if (It->GetPathName().StartsWith("/Game/") && Sub->HasMappingContext(*It, Priority))
+            {
+                SourceContexts.Add(*It);
+                Priorities.Add(Priority);
+            }
+        }
+    }
+    for (auto &C : RuntimeContexts)
+        Sub->RemoveMappingContext(C);
+    RuntimeContexts.Empty();
+    for (int32 I = 0; I < SourceContexts.Num(); ++I)
+    {
+        Sub->RemoveMappingContext(SourceContexts[I]);
+        auto *Copy = Pref->BuildRemappedContext(SourceContexts[I]);
+        RuntimeContexts.Add(Copy);
+        Sub->AddMappingContext(Copy, Priorities[I]);
+    }
+    Pref->bLiveControls = true;
+    Pref->LiveActions = {"Pause", "WingAbility"};
+#if !UE_BUILD_SHIPPING
+    Pref->LiveActions.Add("Assembly");
+#endif
+    for (auto &Context : SourceContexts)
+        for (const auto &M : Context->GetMappings())
+        {
+            if (!M.Action)
+                continue;
+            FName Action = M.Action->GetFName();
+            if (Action == "IA_SetDestination_Click")
+                Pref->LiveActions.Add("MoveTo");
+            if (Action == "IA_Jump")
+                Pref->LiveActions.Add("Jump");
+            if (Action == "IA_Move")
+            {
+                for (auto Name : {"MoveUp", "MoveDown", "MoveLeft", "MoveRight", "MoveUpSecondary", "MoveDownSecondary",
+                                  "MoveLeftSecondary", "MoveRightSecondary"})
+                    Pref->LiveActions.Add(Name);
+            }
+        }
+    // Update only this manager's runtime legacy shortcuts; never edit its Blueprint or input assets.
+    if (Limbs.IsValid())
+        if (auto *Prop = FindFProperty<FObjectPropertyBase>(Limbs->GetClass(), "LimbInput"))
+            if (auto *Input = Cast<UInputComponent>(Prop->GetObjectPropertyValue_InContainer(Limbs.Get())))
+            {
+                if (ManagedInput.Get() != Input)
+                {
+                    ManagedInput = Input;
+                    OriginalLimbKeys.Empty();
+                    for (auto &B : Input->KeyBindings)
+                        OriginalLimbKeys.Add(B.Chord.Key);
+                }
+                for (int32 I = 0; I < Input->KeyBindings.Num() && I < OriginalLimbKeys.Num(); ++I)
+                {
+                    auto &B = Input->KeyBindings[I];
+                    if (B.KeyDelegate.GetUObject() != Limbs.Get())
+                        continue;
+                    if (OriginalLimbKeys[I] == EKeys::Q)
+                        B.Chord.Key = K.FindRef("WingAbility");
+                    else if (OriginalLimbKeys[I] == EKeys::L)
+                        B.Chord.Key = K.FindRef("Assembly");
+                }
+            }
+}
+void AErashuLiveUI::RestoreInput()
+{
+    if (ManagedInput.IsValid())
+        for (int32 I = 0; I < OriginalLimbKeys.Num() && I < ManagedInput->KeyBindings.Num(); ++I)
+            ManagedInput->KeyBindings[I].Chord.Key = OriginalLimbKeys[I];
+    if (auto *PC = Controller.Get())
+    {
+        if (UIInput)
+            PC->PopInputComponent(UIInput);
+        if (auto *S = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+        {
+            for (auto &C : RuntimeContexts)
+                S->RemoveMappingContext(C);
+            for (int32 I = 0; I < SourceContexts.Num(); ++I)
+                S->AddMappingContext(SourceContexts[I], Priorities[I]);
+        }
+    }
+}
+void AErashuLiveUI::EndPlay(const EEndPlayReason::Type R)
+{
+    for (auto &Pair : HiddenCounters)
+        if (Pair.Key.IsValid() && Pair.Key->GetVisibility() == ESlateVisibility::Collapsed)
+            Pair.Key->SetVisibility(Pair.Value);
+    if (DefeatShell.IsValid())
+    {
+        DefeatShell->SetRenderOpacity(ShellOpacity);
+        DefeatShell->SetVisibility(ShellVisibility);
+    }
+    RestoreInput();
+    if (auto *P = GetGameInstance() ? GetGameInstance()->GetSubsystem<UErashuUISubsystem>() : nullptr)
+    {
+        P->OnSettingsApplied.RemoveDynamic(this, &ThisClass::SettingsApplied);
+        P->bLiveControls = false;
+        P->LiveActions.Empty();
+    }
+    if (Limbs.IsValid())
+    {
+        Limbs->OnUpgradeFinished.RemoveDynamic(this, &ThisClass::UpgradeFinished);
+        if (Limbs->UpgradeWidgetClass == UErashuLiveLimbWidget::StaticClass())
+            Limbs->UpgradeWidgetClass = PreviousUpgradeClass;
+    }
+    if (Encounter.IsValid())
+    {
+        Encounter->EnemyDamage = OriginalDamage;
+        Encounter->OnProgressChanged.RemoveDynamic(this, &ThisClass::Progress);
+        Encounter->OnPlayerDefeated.RemoveDynamic(this, &ThisClass::Defeated);
+    }
+    if (Overlay)
+        Overlay->RemoveFromParent();
+    if (bOwnsPause && Controller.IsValid())
+        Controller->SetPause(false);
+    Super::EndPlay(R);
+}
+bool UErashuLiveUISubsystem::DoesSupportWorldType(EWorldType::Type T) const
+{
+    return T == EWorldType::Game || T == EWorldType::PIE;
+}
+void UErashuLiveUISubsystem::OnWorldBeginPlay(UWorld &W)
+{
+    Super::OnWorldBeginPlay(W);
+    if (W.GetNetMode() == NM_DedicatedServer || W.GetNetMode() == NM_Client)
+        return;
+    FString N = UGameplayStatics::GetCurrentLevelName(&W);
+    if (N != "L_NPC" && N != "Lvl_TopDown" && N != "Level_TP_Beyza" && N != "L_UIUX_LiveIntegration")
+        return;
+    if (TActorIterator<AErashuLiveUI>(&W))
+        return;
+    FActorSpawnParameters P;
+    P.ObjectFlags |= RF_Transient;
+    W.SpawnActor<AErashuLiveUI>(AErashuLiveUI::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, P);
+}
+
+bool AErashuLiveUI::HasRuntimeRemap(FKey Original, FKey Remapped) const
+{
+    bool Found = false;
+    for (int32 I = 0; I < SourceContexts.Num() && I < RuntimeContexts.Num(); ++I)
+    {
+        const auto &A = SourceContexts[I]->GetMappings();
+        const auto &B = RuntimeContexts[I]->GetMappings();
+        if (A.Num() != B.Num())
+            return false;
+        for (int32 J = 0; J < A.Num(); ++J)
+            if (A[J].Key == Original)
+            {
+                Found = true;
+                if (B[J].Key != Remapped)
+                    return false;
+            }
+    }
+    return Found;
+}

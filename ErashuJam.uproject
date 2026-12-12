@@ -8,6 +8,11 @@
 			"Name": "ErashuJam",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "ErashuUIIntegration",
+			"Type": "Runtime",
+			"LoadingPhase": "PostDefault"
 		}
 	],
 	"Plugins": [
@@ -55,6 +60,10 @@
 			"TargetAllowList": [
 				"Editor"
 			]
+		},
+		{
+			"Name": "ErashuUIUX",
+			"Enabled": true
 		}
 	]
 }
