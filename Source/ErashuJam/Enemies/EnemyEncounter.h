@@ -10,6 +10,7 @@ class UActorComponent;
 class UEnemyHealthLink;
 class ULimbManagerComponent;
 class UUserWidget;
+class UNiagaraSystem;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FEncounterWindup, ACharacter*, Enemy, float, Seconds);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FEncounterEnemyDefeated, AActor*, Enemy, int32, ExperienceAward);
@@ -41,6 +42,12 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Encounter")
     TSoftClassPtr<UActorComponent> HealthClass;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Encounter|VFX")
+    TObjectPtr<UNiagaraSystem> EnemyDeathEffect;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Encounter|VFX")
+    TObjectPtr<UNiagaraSystem> PlayerLevelUpEffect;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Encounter|Player", meta=(ClampMin="1"))
     float PlayerStartingHealth = 100.f;

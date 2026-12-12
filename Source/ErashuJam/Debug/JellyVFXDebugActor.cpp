@@ -70,22 +70,22 @@ void AJellyVFXDebugActor::TryBindInput()
 
 void AJellyVFXDebugActor::PlaySplat()
 {
-	SpawnOnPawn(SplatSystem, /*bAtFeet*/ true, /*bUsePawnRotation*/ false, TEXT("1: Splat"));
+	SpawnOnPawn(SplatSystem, /*bAtFeet*/ true, /*bUsePawnRotation*/ false, TEXT("6: Splat"));
 }
 
 void AJellyVFXDebugActor::PlayAttack()
 {
-	SpawnOnPawn(AttackSystem, /*bAtFeet*/ false, /*bUsePawnRotation*/ true, TEXT("2: Attack"));
+	SpawnOnPawn(AttackSystem, /*bAtFeet*/ false, /*bUsePawnRotation*/ true, TEXT("7: Attack"));
 }
 
 void AJellyVFXDebugActor::PlayHit()
 {
-	SpawnOnPawn(HitSystem, /*bAtFeet*/ false, /*bUsePawnRotation*/ false, TEXT("3: Hit"));
+	SpawnOnPawn(HitSystem, /*bAtFeet*/ false, /*bUsePawnRotation*/ false, TEXT("8: Hit"));
 }
 
 void AJellyVFXDebugActor::PlayUpgrade()
 {
-	SpawnOnPawn(UpgradeSystem, /*bAtFeet*/ true, /*bUsePawnRotation*/ false, TEXT("4: Upgrade"));
+	SpawnOnPawn(UpgradeSystem, /*bAtFeet*/ true, /*bUsePawnRotation*/ false, TEXT("9: Upgrade"));
 }
 
 void AJellyVFXDebugActor::SpawnOnPawn(UNiagaraSystem* System, bool bAtFeet, bool bUsePawnRotation, const TCHAR* DebugName) const

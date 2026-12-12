@@ -18,6 +18,7 @@
 #include "InputKeyEventArgs.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/AutomationTest.h"
+#include "NiagaraSystem.h"
 #include "Tests/AutomationCommon.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnemyEncounterTest, "ErashuJam.Enemies.EncounterFlow",
@@ -44,6 +45,10 @@ bool FEnemyEncounterTest::RunTest(const FString& Parameters)
         return false;
     }
     AEnemyEncounter* Encounter = *Encounters;
+    TestEqual(TEXT("Enemy death uses the Hit effect"), GetNameSafe(Encounter->EnemyDeathEffect.Get()),
+        FString(TEXT("NS_Jelly_Hit")));
+    TestEqual(TEXT("Level up uses the Upgrade effect"), GetNameSafe(Encounter->PlayerLevelUpEffect.Get()),
+        FString(TEXT("NS_Jelly_Upgrade")));
     Encounter->bPrototypeAutoAttack = false;
     TestEqual(TEXT("The starting form hits one target per attack"), Encounter->GetAutoAttackTargetLimit(), 1);
     APlayerController* PC = World->GetFirstPlayerController();

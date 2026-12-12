@@ -13,3 +13,5 @@
 Varsayılan karşılaşmayı başka bir haritada açmak için haritanın kısa adını `Config/DefaultGame.ini` içindeki **AutoStartMaps** listesine ekleyin. Haritaya özel ayarlar için bir **EnemyEncounter** aktörü yerleştirip **Enemy Class** ve **Health Class** alanlarını doldurun. Elle yerleştirilmiş karşılaşma varsa ikinci bir aktör oluşturulmaz. Engellerin etrafından takip için NavMesh gerekir. Otomatik prototip karşılaşmalarında NavMesh kullanılamadığında zemin kontrolü ve doğrudan takip devreye girebilir. Gerçek oyuncu saldırısı bağlandığında saldırıda `Apply Damage` çağırın, **Event Instigator** olarak oyuncunun kontrolcüsünü verin ve prototip otomatik saldırıyı kapatın.
 
 Saldırı hazırlığı, düşman ölümü, oyuncu ölümü ve XP değişimi Blueprint olaylarıyla animasyon, VFX ve HUD'a bağlanabilir. Bu dilimde XP doğrudan verilir. XP yerde toplanan bir nesne olarak üretilmez.
+
+Varsayılan karşılaşma düşman öldüğünde **Hit** efektini düşmanın konumunda, oyuncu seviye atladığında **Upgrade** efektini oyuncunun ayaklarında oynatır. İkisi de **EnemyEncounter → Encounter → VFX** altında değiştirilebilir.
