@@ -1,6 +1,6 @@
 # Modular Limb System
 
-Bir uzuv kartı seçtikten sonra ekrandaki numaralarla eşleşen **1–5** tuşları uyumlu ve boş yuvaya uzvu hemen takar. Sayısal tuş takımı da çalışır. Fareyle yuva seçildiğinde önizleme ve ayrı onay kullanılabilir.
+Uzuv kartının tamamı tıklanabilir. Bir kart seçtikten sonra yuvaya tek tıklama önizleme açar, çift tıklama uzvu takar. Ekrandaki numaralarla eşleşen **1–5** tuşları da uyumlu ve boş yuvaya uzvu hemen takar. Sayısal tuş takımı desteklenir.
 
 Yuva paneli C++ ile oluşturulur. Konumu `LimbUpgradeWidget.cpp` dosyasında, `ShowPlacement()` fonksiyonunun sonundaki `Side->SetAnchors()` satırından ayarlanır.
 

@@ -22,6 +22,7 @@
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
+#include "Widgets/SWidget.h"
 
 #define LOCTEXT_NAMESPACE "LimbUpgrade"
 
@@ -192,6 +193,31 @@ void ULimbUpgradeButton::RunAction()
     {
         Action();
     }
+}
+
+void ULimbUpgradeButton::BindDoubleClickAction(TFunction<void()> InAction)
+{
+    DoubleClickAction = MoveTemp(InAction);
+}
+
+TSharedRef<SWidget> ULimbUpgradeButton::RebuildWidget()
+{
+    TSharedRef<SWidget> Widget = Super::RebuildWidget();
+    if (DoubleClickAction)
+    {
+        Widget->SetOnMouseDoubleClick(FPointerEventHandler::CreateUObject(this, &ThisClass::HandleDoubleClick));
+    }
+    return Widget;
+}
+
+FReply ULimbUpgradeButton::HandleDoubleClick(const FGeometry&, const FPointerEvent& Event)
+{
+    if (Event.GetEffectingButton() == EKeys::LeftMouseButton && DoubleClickAction)
+    {
+        DoubleClickAction();
+        return FReply::Handled();
+    }
+    return FReply::Unhandled();
 }
 
 ULimbUpgradeWidget::ULimbUpgradeWidget(const FObjectInitializer& ObjectInitializer)
@@ -366,15 +392,22 @@ void ULimbUpgradeWidget::ShowCards()
         Description->SetAutoWrapText(true);
         Card->AddChildToVerticalBox(Description)->SetPadding(FMargin(0, 8, 0, 8));
         Card->AddChildToVerticalBox(MakeText(WidgetTree, FormatModifiers(Data.Modifiers), 15));
-        ULimbUpgradeButton* Pick = MakeButton(WidgetTree, LOCTEXT("Pick", "Seç"), Green, [this, Index]
+        const auto Select = [this, Index]
         {
             Manager->SelectLimb(Index);
-        });
+        };
+        UBorder* PickLabel = MakePanel(WidgetTree, MakeText(WidgetTree, LOCTEXT("Pick", "Seç"), 15), FMargin(6), Green);
+        PickLabel->SetHorizontalAlignment(HAlign_Center);
+        Card->AddChildToVerticalBox(PickLabel)->SetPadding(FMargin(0, 12, 0, 0));
+        ULimbUpgradeButton* Pick = WidgetTree->ConstructWidget<ULimbUpgradeButton>();
+        Pick->SetBackgroundColor(FLinearColor::Transparent);
+        Pick->BindAction(Select);
+        Pick->BindDoubleClickAction(Select);
         Pick->SetIsEnabled(!Manager->GetUpgradeSlots(Data).IsEmpty());
-        Card->AddChildToVerticalBox(Pick)->SetPadding(FMargin(0, 12, 0, 0));
+        Pick->AddChild(MakePanel(WidgetTree, Card, FMargin(14), FLinearColor(.07f, .11f, .14f)));
         USizeBox* Width = WidgetTree->ConstructWidget<USizeBox>();
         Width->SetWidthOverride(202.f);
-        Width->AddChild(MakePanel(WidgetTree, Card, FMargin(14), FLinearColor(.07f, .11f, .14f)));
+        Width->AddChild(Pick);
         Cards->AddChild(Width);
     }
 
@@ -448,7 +481,16 @@ void ULimbUpgradeWidget::ShowPlacement()
                 Manager->PreviewLimb(Id);
             }
         };
-        List->AddChild(MakeButton(WidgetTree, Label, Color, Select, 12, Foreground));
+        const auto Place = [this, Id]
+        {
+            if (Manager->GetPreviewSlot() == Id)
+            {
+                Manager->ConfirmPlacement();
+            }
+        };
+        ULimbUpgradeButton* ListButton = MakeButton(WidgetTree, Label, Color, Select, 12, Foreground);
+        ListButton->BindDoubleClickAction(Place);
+        List->AddChild(ListButton);
 
         FVector2D Position;
         if (UWidgetLayoutLibrary::ProjectWorldLocationToWidgetPosition(
@@ -468,6 +510,7 @@ void ULimbUpgradeWidget::ShowPlacement()
             MarkerPositions.Add(Position);
             ULimbUpgradeButton* Marker = MakeButton(WidgetTree,
                 Number, Color, Select, 12, Foreground);
+            Marker->BindDoubleClickAction(Place);
             Marker->SetToolTipText(Label);
             UCanvasPanelSlot* MarkerSlot = Canvas->AddChildToCanvas(Marker);
             MarkerSlot->SetPosition(Position);
