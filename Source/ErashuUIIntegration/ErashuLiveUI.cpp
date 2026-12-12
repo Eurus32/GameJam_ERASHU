@@ -49,6 +49,8 @@
 #include "UObject/UObjectIterator.h"
 #include "GameFramework/GameUserSettings.h"
 #include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
+#include "Widgets/Colors/SColorBlock.h"
 IMPLEMENT_MODULE(FDefaultModuleImpl, ErashuUIIntegration)
 namespace Live
 {
@@ -621,7 +623,31 @@ AErashuLiveUI::AErashuLiveUI()
 void AErashuLiveUI::BeginPlay()
 {
     Super::BeginPlay();
+    ShowStartupCover();
     Connect();
+}
+void AErashuLiveUI::ShowStartupCover()
+{
+    auto *Viewport = GetWorld()->GetGameViewport();
+    if (!Viewport || !Viewport->GetGameLayerManager())
+        return;
+
+    StartupViewport = Viewport;
+    StartupCover = SNew(SColorBlock)
+        .Color(ErashuPond::Forest())
+        .Visibility(EVisibility::HitTestInvisible);
+    Viewport->AddViewportWidgetContent(StartupCover.ToSharedRef(), 100);
+
+    // The cover is temporary even if this map cannot connect a live overlay.
+    GetWorldTimerManager().SetTimer(StartupCoverTimer, this, &ThisClass::RemoveStartupCover, 5.f);
+}
+void AErashuLiveUI::RemoveStartupCover()
+{
+    GetWorldTimerManager().ClearTimer(StartupCoverTimer);
+    if (StartupViewport.IsValid() && StartupCover)
+        StartupViewport->RemoveViewportWidgetContent(StartupCover.ToSharedRef());
+    StartupCover.Reset();
+    StartupViewport.Reset();
 }
 void AErashuLiveUI::Connect()
 {
@@ -686,6 +712,7 @@ void AErashuLiveUI::Connect()
         Preferences->bResumeAfterTravel = false;
         Overlay->ShowScreen(1);
     }
+    RemoveStartupCover();
 }
 void AErashuLiveUI::SetMenuMode(bool Menu)
 {
@@ -1204,6 +1231,7 @@ void AErashuLiveUI::RestoreInput()
 }
 void AErashuLiveUI::EndPlay(const EEndPlayReason::Type R)
 {
+    RemoveStartupCover();
     GetWorldTimerManager().ClearTimer(HealthTimer);
     for (auto &Pair : HiddenCounters)
         if (Pair.Key.IsValid() && Pair.Key->GetVisibility() == ESlateVisibility::Collapsed)

@@ -13,6 +13,8 @@ class UInputMappingContext;
 class UBorder;
 class UProgressBar;
 class UTextBlock;
+class UGameViewportClient;
+class SWidget;
 class SErashuLimbWheel;
 UCLASS()
 class ERASHUUIINTEGRATION_API UErashuLiveLimbWidget : public ULimbUpgradeWidget
@@ -104,6 +106,9 @@ class ERASHUUIINTEGRATION_API AErashuLiveUI : public AActor
     UPROPERTY(Transient) TObjectPtr<UTextBlock> PlayerHealthValue;
     TWeakObjectPtr<UActorComponent> DisplayedHealthSource;
     FTimerHandle HealthTimer;
+    FTimerHandle StartupCoverTimer;
+    TWeakObjectPtr<UGameViewportClient> StartupViewport;
+    TSharedPtr<SWidget> StartupCover;
     UPROPERTY() TArray<TObjectPtr<UInputMappingContext>> SourceContexts;
     UPROPERTY() TArray<TObjectPtr<UInputMappingContext>> RuntimeContexts;
     TMap<TWeakObjectPtr<UUserWidget>, ESlateVisibility> HiddenCounters;
@@ -124,6 +129,8 @@ class ERASHUUIINTEGRATION_API AErashuLiveUI : public AActor
     UFUNCTION() void Defeated();
     UFUNCTION() void UpgradeFinished(bool Placed, FName Id);
     void Connect();
+    void ShowStartupCover();
+    void RemoveStartupCover();
     void BuildPlayerHealthHUD();
     void UpdatePlayerHealth();
     void UpdateHUD();
