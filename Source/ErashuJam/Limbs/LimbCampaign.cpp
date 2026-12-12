@@ -531,6 +531,7 @@ bool ULimbManagerComponent::ApplyCampaignForm(const ULimbFormData& Form)
         Slot.Type = ELimbSlotType::Universal;
     }
     FormGroundAdjustment = 0.;
+    bUseCrabCamera = Form.Form == ELimbLifeForm::ShoreCrab && Form.SkeletalBody != nullptr;
     SetupPrototypeTorso(PrototypeTorsoMesh);
     if (ACharacter* Character = Cast<ACharacter>(GetOwner()); Character && PrototypeTorso)
     {
@@ -547,13 +548,43 @@ bool ULimbManagerComponent::ApplyCampaignForm(const ULimbFormData& Form)
         }
         Movement->MaxAcceleration = 3000.f;
         Movement->BrakingDecelerationWalking = 2500.f;
-        Movement->RotationRate.Yaw = 720.f;
+        Character->bUseControllerRotationYaw = false;
+        Movement->bUseControllerDesiredRotation = false;
+        Movement->bOrientRotationToMovement = true;
+        Movement->RotationRate.Yaw = Form.TurnSpeed;
+        TInlineComponentArray<USpringArmComponent*> Arms(Character);
+        for (USpringArmComponent* Arm : Arms)
+        {
+            if (!Arm->IsUsingAbsoluteRotation() && !Arm->bUsePawnControlRotation)
+            {
+                const FQuat WorldRotation = Arm->GetComponentQuat();
+                Arm->SetUsingAbsoluteRotation(true);
+                Arm->SetWorldRotation(WorldRotation);
+            }
+        }
         Movement->MaxWalkSpeed = (bFormSprinting ? FormSprintSpeed : FormWalkSpeed) * CampaignScale;
         Movement->JumpZVelocity = Form.JumpSpeed * CampaignScale;
+        if (bUseFrogJump)
+        {
+            Movement->AirControl = PreviousAirControl;
+        }
+        bUseFrogJump = Form.Form == ELimbLifeForm::TreeFrog;
+        FrogJumpDirection = FVector::ZeroVector;
+        FrogNextJumpTime = 0.;
+        FrogLandingTime = -1.;
+        bFrogAirborne = false;
+        if (bUseFrogJump)
+        {
+            PreviousAirControl = Movement->AirControl;
+            FrogJumpTiers[0] = Form.WithoutHindLegs;
+            FrogJumpTiers[1] = Form.WithOneHindLeg;
+            FrogJumpTiers[2] = Form.WithTwoHindLegs;
+            UpdateFrogJumpProfile(*Character);
+        }
         AppliedSpeedBonus = 0.f;
         UpdateFormClearance(*Character);
     }
-    SetComponentTickEnabled(bEnableKeyboardMovement || (TorsoWalkAnimation && Form.SkeletalBody));
+    SetComponentTickEnabled(true);
     if (!bUseEncounterLifeForms)
     {
         RecalculateCharacterStats();
@@ -585,13 +616,15 @@ void ULimbManagerComponent::UpdateFormClearance(ACharacter& Character)
     FormGroundAdjustment = Adjustment;
     const FVector Extent = Bounds.GetExtent();
     ApplyFormRadius(Character, FormBaseCapsuleRadius, static_cast<float>(FMath::Min(Extent.X, Extent.Y)));
-    const double DesiredCameraScale = FMath::Clamp(Extent.GetMax() / 80., 1., 1.55);
+    const double DesiredCameraScale = bUseCrabCamera
+        ? 0.82 : FMath::Clamp(Extent.GetMax() / 80., 1., 1.55);
     if (!FMath::IsNearlyEqual(DesiredCameraScale, FormCameraScale))
     {
         TInlineComponentArray<USpringArmComponent*> CameraArms(&Character);
         for (USpringArmComponent* Arm : CameraArms)
         {
             Arm->TargetArmLength *= DesiredCameraScale / FormCameraScale;
+            Arm->bDoCollisionTest = true;
         }
         FormCameraScale = DesiredCameraScale;
     }
@@ -607,7 +640,7 @@ void ULimbManagerComponent::SetFormSprinting(bool bSprint)
     if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
     {
         Character->GetCharacterMovement()->MaxWalkSpeed =
-            (bSprint ? FormSprintSpeed : FormWalkSpeed) * CampaignScale + AppliedSpeedBonus;
+            (bUseFrogJump ? FrogJump.MovementSpeed : bSprint ? FormSprintSpeed : FormWalkSpeed) * CampaignScale + AppliedSpeedBonus;
     }
 }
 

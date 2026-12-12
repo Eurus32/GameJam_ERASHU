@@ -97,8 +97,6 @@ void AErashuAnatomyPreview::InitializePreview(UErashuAnatomyDefinition *Data)
     if (Data && Data->BodyMesh)
     {
         Body->SetSkeletalMesh(Data->BodyMesh);
-        for (int32 I = 0; I < Body->GetNumMaterials(); ++I)
-            Body->SetMaterial(I, BoneMaterial);
         for (FName Bone : Data->HiddenBodyBones)
             Body->HideBoneByName(Bone, EPhysBodyOp::PBO_None);
         Body->RefreshBoneTransforms();

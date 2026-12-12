@@ -16,6 +16,8 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb") FName SlotId;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb") ELimbSlotType SlotType = ELimbSlotType::Universal;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb") TMap<FName, FTransform> LimbAlignmentById;
+
     UFUNCTION(BlueprintPure, Category="Limb") FName GetRuntimeId() const { return RuntimeId; }
 
 protected:

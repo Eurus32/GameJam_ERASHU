@@ -30,6 +30,21 @@ struct ERASHUJAM_API FLimbStageProgress
     bool IsComplete() const { return Total > 0 && Collected == Total; }
 };
 
+USTRUCT(BlueprintType)
+struct ERASHUJAM_API FFrogJumpProfile
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Jump", meta=(ClampMin="1")) float JumpZVelocity = 260.f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Jump", meta=(ClampMin="0")) float ForwardStrength = 220.f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Jump", meta=(ClampMin="0")) float MaxJumpDistance = 145.f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Jump", meta=(ClampMin="1")) float MovementSpeed = 220.f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Jump", meta=(ClampMin="0")) float Cooldown = .5f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Jump", meta=(ClampMin="0", ClampMax="1")) float AirControl = .12f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Jump", meta=(ClampMin=".1")) float AnimationRate = .8f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Jump", meta=(ClampMin="0")) float Windup = .12f;
+};
+
 UCLASS(BlueprintType)
 class ERASHUJAM_API ULimbFormData : public UDataAsset
 {
@@ -46,6 +61,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Form") TArray<FLimbSlotData> Slots;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Form") TArray<TObjectPtr<ULimbDataAsset>> RewardCatalog;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Form", meta=(ClampMin="1")) float WalkSpeed = 85.f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Form", meta=(ClampMin="1")) float TurnSpeed = 720.f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Form|Frog Jump") FFrogJumpProfile WithoutHindLegs;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Form|Frog Jump") FFrogJumpProfile WithOneHindLeg{390.f, 400.f, 330.f, 380.f, .38f, .24f, 1.f, .16f};
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Form|Frog Jump") FFrogJumpProfile WithTwoHindLegs{510.f, 650.f, 680.f, 550.f, .28f, .36f, 1.2f, .22f};
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Form", meta=(ClampMin="0")) float JumpSpeed = 0.f;
 };
 
