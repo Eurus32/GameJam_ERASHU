@@ -91,6 +91,7 @@ FText LimbTypeName(ELimbType Type)
         case ELimbType::Torso: return LOCTEXT("Torso", "Gövde");
         case ELimbType::Wing: return LOCTEXT("Wing", "Kanat");
         case ELimbType::DragonWing: return LOCTEXT("DragonWing", "Ejder Kanadı");
+        case ELimbType::Claw: return LOCTEXT("Claw", "Kıskaç");
         case ELimbType::Tail: return LOCTEXT("Tail", "Kuyruk");
     }
     return FText::GetEmpty();
@@ -176,9 +177,11 @@ void ULimbCollectionWidget::UpdateCounts(const ULimbManagerComponent& Manager)
 {
     if (Counter)
     {
+        const FText LifeForm = Manager.GetLifeFormDisplayName();
+        const FText FormLabel = LifeForm.IsEmpty() ? FText::AsNumber(Manager.GetFormLevel()) : LifeForm;
         Counter->SetText(FText::Format(LOCTEXT("CollectedLimbsAndWings",
             "Form {0}  ·  Kol {1}  ·  Bacak {2}  ·  Kafa {3}  ·  Kanat {4}  ·  Ejder Kanadı {5}"),
-            FText::AsNumber(Manager.GetFormLevel()),
+            FormLabel,
             FText::AsNumber(Manager.GetCollectedLimbCount(ELimbType::Arm)),
             FText::AsNumber(Manager.GetCollectedLimbCount(ELimbType::Leg)),
             FText::AsNumber(Manager.GetCollectedLimbCount(ELimbType::Head)),
@@ -383,7 +386,20 @@ void ULimbUpgradeWidget::ShowCards()
         ? LOCTEXT("EvolvedChoose", "Evrilmiş form · Geliştirme")
         : LOCTEXT("Choose", "Bir uzuv seç"), 28));
     UHorizontalBox* Cards = WidgetTree->ConstructWidget<UHorizontalBox>();
-    Body->AddChildToVerticalBox(Cards)->SetPadding(FMargin(0, 16, 0, 16));
+    if (Manager->bUseManualLimbCampaign)
+    {
+        UScrollBox* Scroll = WidgetTree->ConstructWidget<UScrollBox>();
+        Scroll->SetOrientation(Orient_Horizontal);
+        Scroll->AddChild(Cards);
+        USizeBox* Width = WidgetTree->ConstructWidget<USizeBox>();
+        Width->SetMaxDesiredWidth(950.f);
+        Width->AddChild(Scroll);
+        Body->AddChildToVerticalBox(Width)->SetPadding(FMargin(0, 16, 0, 16));
+    }
+    else
+    {
+        Body->AddChildToVerticalBox(Cards)->SetPadding(FMargin(0, 16, 0, 16));
+    }
 
     const TArray<FLimbData> Options = Manager->GetCurrentOptions();
     for (int32 Index = 0; Index < Options.Num(); ++Index)

@@ -71,6 +71,10 @@ FString TypeName(ELimbType T)
         return TEXT("Kol");
     case ELimbType::Leg:
         return TEXT("Bacak");
+    case ELimbType::Claw:
+        return TEXT("Kıskaç");
+    case ELimbType::Tail:
+        return TEXT("Kuyruk");
     case ELimbType::Head:
         return TEXT("Kafa");
     case ELimbType::Wing:
@@ -133,6 +137,7 @@ FErashuLimbDefinition Definition(const FLimbData &D, bool Selectable)
             L.RelativeTransform = Anchor.Inverse() * D.AttachmentTransform;
         }
     }
+    L.PreviewAnimation = D.MountedAnimation;
     L.bSelectable = Selectable;
     return L;
 }
@@ -173,6 +178,8 @@ TSharedRef<SWidget> UErashuLiveLimbWidget::RebuildWidget()
         Assembly = CreateWidget<UErashuAssemblyPanel>(GetOwningPlayer());
         Assembly->bLiveSession = true;
         Assembly->SourceActor = Manager->GetOwner();
+        for (UMeshComponent* Mesh : Manager->GetActiveFormPreviewMeshes())
+            Assembly->SourceMeshes.Add(Mesh);
         auto *Data = NewObject<UErashuAnatomyDefinition>(Assembly);
         Data->HiddenBodyBones.Empty();
         Data->NewPartsPerVisit = 1;
@@ -199,6 +206,7 @@ TSharedRef<SWidget> UErashuLiveLimbWidget::RebuildWidget()
             auto T = S->GetComponentTransform().GetRelativeTransform(Manager->GetOwner()->GetActorTransform());
             M.LocalPosition = T.GetLocation() + FVector(0, 0, 100);
             M.Rotation = T.Rotator();
+            M.Scale = T.GetScale3D();
             Data->Mounts.Add(M);
         }
         Assembly->SessionDefinition = Data;
@@ -246,7 +254,7 @@ TSharedRef<SWidget> UErashuLiveLimbWidget::RebuildWidget()
     for (const auto &Option : Manager->GetCurrentOptions())
     {
         UTexture2D *Icon = Option.Icon;
-        if (!Icon)
+        if (!Icon && Manager->ActiveLifeForm == ELimbLifeForm::Axolotl)
         {
             const TCHAR *Path = Option.Type == ELimbType::Arm ? TEXT("/Game/UIUX/PondTheme/Art/T_Arm.T_Arm")
                                 : Option.Type == ELimbType::Leg
@@ -427,11 +435,11 @@ void UErashuLiveLimbWidget::HoverRadial(int32 I)
     auto Options = Manager ? Manager->GetCurrentOptions() : TArray<FLimbData>();
     if (Options.IsValidIndex(RadialChoice) && CanChooseRadial(I))
     {
-        FName Slot = GetRadialSocket(I);
+        FName SocketId = GetRadialSocket(I);
         const auto Existing = Live::Attached(Manager);
-        if (const auto *Old = Existing.Find(Slot); Old && Old->Mesh)
+        if (const auto *Old = Existing.Find(SocketId); Old && Old->Mesh)
             Assembly->Preview->HideSnapshotPart(Old->Mesh->GetFName());
-        Draft.Add(Slot, Options[RadialChoice].Id);
+        Draft.Add(SocketId, Options[RadialChoice].Id);
     }
     Assembly->Preview->SetLoadout(Draft);
 }

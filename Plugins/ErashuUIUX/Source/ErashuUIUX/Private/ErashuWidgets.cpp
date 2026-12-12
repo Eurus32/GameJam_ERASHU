@@ -1505,7 +1505,7 @@ TSharedRef<SWidget> UErashuAssemblyPanel::RebuildWidget()
             return SNullWidget::NullWidget;
         Preview->InitializePreview(SessionDefinition ? SessionDefinition.Get() : M->Anatomy.Get());
         if (SourceActor.IsValid())
-            Preview->SnapshotActor(SourceActor.Get());
+            Preview->SnapshotActor(SourceActor.Get(), SourceMeshes);
     }
     SAssignNew(Panel, SErashuAssemblyPanel).Owner(this);
     return Panel.ToSharedRef();

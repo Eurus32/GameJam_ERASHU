@@ -1,4 +1,6 @@
 #include "ErashuUIUX.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/AnimSingleNodeInstance.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -10,7 +12,9 @@
 #include "Kismet/KismetMathLibrary.h"
 AErashuAnatomyPreview::AErashuAnatomyPreview()
 {
-    PrimaryActorTick.bCanEverTick = false;
+    PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.bTickEvenWhenPaused = true;
+    PrimaryActorTick.bStartWithTickEnabled = false;
     auto *Root = CreateDefaultSubobject<USceneComponent>(TEXT("Stage"));
     SetRootComponent(Root);
     DisplayRoot = CreateDefaultSubobject<USceneComponent>(TEXT("Turntable"));
@@ -46,9 +50,41 @@ AErashuAnatomyPreview::AErashuAnatomyPreview()
     Rim->SetLightColor(FLinearColor(.38, .8, .75));
     Rim->SetCastShadows(false);
 }
+void AErashuAnatomyPreview::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (IsHidden())
+        return;
+    const double Now = FPlatformTime::Seconds();
+    const double Elapsed = Now - LastPreviewFrame;
+    if (Elapsed < 1.0 / 30.0)
+        return;
+    LastPreviewFrame = Now;
+    bool bUpdated = false;
+    const auto Advance = [&](const auto& Components)
+    {
+        for (const auto& Component : Components)
+        {
+            auto* Mesh = Cast<USkeletalMeshComponent>(Component.Get());
+            if (Mesh && Mesh->IsVisible() && Mesh->GetSingleNodeInstance())
+            {
+                Mesh->TickAnimation(FMath::Min(static_cast<float>(Elapsed), .1f), false);
+                Mesh->RefreshBoneTransforms();
+                bUpdated = true;
+            }
+        }
+    };
+    Advance(SnapshotComponents);
+    Advance(GeneratedComponents);
+    if (bUpdated)
+        Render();
+}
+
 void AErashuAnatomyPreview::InitializePreview(UErashuAnatomyDefinition *Data)
 {
     Definition = Data;
+    LastPreviewFrame = FPlatformTime::Seconds();
+    SetActorTickEnabled(true);
     BoneMaterial =
         LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/UIUX/Revision3/Art/M_PreviewBone.M_PreviewBone"));
     MetalMaterial =
@@ -146,10 +182,11 @@ void AErashuAnatomyPreview::SetLoadout(const TMap<FName, FName> &Loadout)
         Pivot->SetupAttachment(DisplayRoot);
         Pivot->RegisterComponent();
         Pivot->SetWorldLocation(GetMountPosition(Pair.Key));
+        Pivot->SetRelativeScale3D(Mount->Scale);
         Pivot->SetWorldRotation(DisplayRoot->GetComponentQuat() * Mount->Rotation.Quaternion());
         Modules.Add(Pair.Key, Pivot);
         GeneratedComponents.Add(Pivot);
-        if (Limb->StaticMesh)
+        if (Limb->StaticMesh && !Limb->SkeletalMesh)
         {
             auto *Mesh = NewObject<UStaticMeshComponent>(this);
             AddInstanceComponent(Mesh);
@@ -166,9 +203,15 @@ void AErashuAnatomyPreview::SetLoadout(const TMap<FName, FName> &Loadout)
             AddInstanceComponent(Mesh);
             Mesh->SetupAttachment(Pivot);
             Mesh->SetSkeletalMesh(Limb->SkeletalMesh);
+            Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
             Mesh->SetRelativeTransform(Limb->RelativeTransform);
             Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
             Mesh->RegisterComponent();
+            if (Limb->PreviewAnimation)
+            {
+                Mesh->PlayAnimation(Limb->PreviewAnimation, true);
+                Mesh->SetComponentTickEnabled(false);
+            }
             GeneratedComponents.Add(Mesh);
         }
         else if (Limb->Kind == "Arm")
@@ -235,12 +278,14 @@ void AErashuAnatomyPreview::Render()
 void AErashuAnatomyPreview::SetActive(bool Value)
 {
     SetActorHiddenInGame(!Value);
+    SetActorTickEnabled(Value);
+    LastPreviewFrame = FPlatformTime::Seconds();
     Capture->bCaptureEveryFrame = false;
     if (Value)
         Render();
 }
 
-void AErashuAnatomyPreview::SnapshotActor(AActor *Source)
+void AErashuAnatomyPreview::SnapshotActor(AActor *Source, const TArray<TWeakObjectPtr<UMeshComponent>>& OnlyMeshes)
 {
     if (!Source)
         return;
@@ -253,7 +298,7 @@ void AErashuAnatomyPreview::SnapshotActor(AActor *Source)
     TInlineComponentArray<UMeshComponent *> Meshes(Source);
     for (auto *Original : Meshes)
     {
-        if (!Original->IsVisible())
+        if ((!OnlyMeshes.IsEmpty() && !OnlyMeshes.Contains(Original)) || !Original->IsVisible() || Original->bHiddenInGame || Original->ComponentHasTag(TEXT("ExcludeFromLimbPreview")))
             continue;
         UMeshComponent *Copy = nullptr;
         if (auto *Static = Cast<UStaticMeshComponent>(Original))
@@ -266,7 +311,9 @@ void AErashuAnatomyPreview::SnapshotActor(AActor *Source)
         {
             auto *C = NewObject<USkeletalMeshComponent>(this);
             C->SetSkeletalMesh(Skel->GetSkeletalMeshAsset());
-            C->SetLeaderPoseComponent(Skel);
+            if (!Skel->GetSingleNodeInstance())
+                C->SetLeaderPoseComponent(Skel);
+            C->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
             Copy = C;
         }
         if (!Copy)
@@ -283,6 +330,16 @@ void AErashuAnatomyPreview::SnapshotActor(AActor *Source)
         }
         Copy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Copy->RegisterComponent();
+        if (auto* Animated = Cast<USkeletalMeshComponent>(Copy))
+        {
+            auto* SourceMesh = CastChecked<USkeletalMeshComponent>(Original);
+            if (auto* Instance = SourceMesh->GetSingleNodeInstance(); Instance && Instance->GetCurrentAsset())
+            {
+                Animated->PlayAnimation(Instance->GetCurrentAsset(), true);
+                Animated->SetPosition(SourceMesh->GetPosition(), false);
+                Animated->SetComponentTickEnabled(false);
+            }
+        }
         SnapshotComponents.Add(Copy);
         SnapshotByName.Add(Original->GetFName(), Copy);
     }

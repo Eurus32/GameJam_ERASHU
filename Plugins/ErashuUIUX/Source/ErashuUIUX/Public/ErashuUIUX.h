@@ -65,6 +65,7 @@ struct ERASHUUIUX_API FErashuLimbDefinition
     UPROPERTY(EditAnywhere, BlueprintReadWrite) bool bSelectable = true;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) TObjectPtr<UStaticMesh> StaticMesh = nullptr;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) TObjectPtr<USkeletalMesh> SkeletalMesh = nullptr;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite) TObjectPtr<class UAnimSequence> PreviewAnimation;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) FTransform RelativeTransform;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) TArray<FName> AllowedSlots;
 };
@@ -78,6 +79,7 @@ struct ERASHUUIUX_API FErashuMountDefinition
     UPROPERTY(EditAnywhere, BlueprintReadWrite) FName BoneName;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) FVector BoneOffset = FVector::ZeroVector;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) FRotator Rotation = FRotator::ZeroRotator;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite) FVector Scale = FVector::OneVector;
 };
 UCLASS(BlueprintType)
 class ERASHUUIUX_API UErashuAnatomyDefinition : public UDataAsset
@@ -151,9 +153,10 @@ class ERASHUUIUX_API AErashuAnatomyPreview : public AActor
     UPROPERTY(Transient) TMap<FName, TObjectPtr<USceneComponent>> Modules;
     UPROPERTY(Transient) TObjectPtr<UMaterialInterface> BoneMaterial;
     UPROPERTY(Transient) TObjectPtr<UMaterialInterface> MetalMaterial;
+    virtual void Tick(float DeltaSeconds) override;
     void InitializePreview(UErashuAnatomyDefinition *Data);
     void SetLoadout(const TMap<FName, FName> &Loadout);
-    void SnapshotActor(AActor *Source);
+    void SnapshotActor(AActor *Source, const TArray<TWeakObjectPtr<UMeshComponent>>& OnlyMeshes = {});
     void ResetSnapshotVisibility();
     void HideSnapshotPart(FName SourceComponent);
     void Orbit(float DeltaYaw, float DeltaPitch);
@@ -171,6 +174,7 @@ class ERASHUUIUX_API AErashuAnatomyPreview : public AActor
     UPROPERTY() TMap<FName, TObjectPtr<USceneComponent>> SnapshotByName;
     void AddPart(USceneComponent *Parent, FVector Start, FVector End, float Radius, bool bMetal = false);
     void ClearModules();
+    double LastPreviewFrame = 0.;
 };
 class SErashuSettingsPanel;
 class SErashuAssemblyPanel;
@@ -201,6 +205,7 @@ class ERASHUUIUX_API UErashuAssemblyPanel : public UUserWidget
     bool bLiveSession = false;
     UPROPERTY(Transient) TObjectPtr<UErashuAnatomyDefinition> SessionDefinition;
     TWeakObjectPtr<AActor> SourceActor;
+    TArray<TWeakObjectPtr<UMeshComponent>> SourceMeshes;
     TMap<FName, FName> InitialLoadout;
     TFunction<bool(FName, FName, FText &)> ValidateSession;
     TFunction<bool(const TMap<FName, FName> &, FText &)> CommitSession;

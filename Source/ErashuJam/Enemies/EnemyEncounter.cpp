@@ -190,6 +190,10 @@ bool AEnemyEncounter::ConnectPlayer()
 
     if (ULimbManagerComponent* Limbs = PlayerLimbs.Get())
     {
+        if (UGameplayStatics::GetCurrentLevelName(this) == TEXT("L_NPC") && Limbs->EnableEncounterLifeForms())
+        {
+            UE_LOG(LogTemp, Display, TEXT("L_NPC life forms initialized on %s"), *Target->GetClass()->GetName());
+        }
         Limbs->OnUpgradeChanged.AddUniqueDynamic(this, &ThisClass::HandleUpgradeChanged);
         Limbs->OnUpgradeFinished.AddUniqueDynamic(this, &ThisClass::HandleUpgradeFinished);
     }

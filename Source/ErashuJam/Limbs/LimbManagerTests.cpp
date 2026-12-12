@@ -3,16 +3,21 @@
 #include "LimbManagerComponent.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/AnimSingleNodeInstance.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/Border.h"
 #include "Components/TextBlock.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Blueprint/WidgetTree.h"
 #include "Engine/Engine.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputKeyEventArgs.h"
 #include "Kismet/GameplayStatics.h"
@@ -21,6 +26,313 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "Widgets/SWidget.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCrabLimbAssetsTest, "ErashuJam.Limbs.CrabParts",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FCrabLimbAssetsTest::RunTest(const FString& Parameters)
+{
+    const ULimbFormData* Form = LoadObject<ULimbFormData>(nullptr,
+        TEXT("/Game/Axolotl/Campaign/DA_ShoreCrab.DA_ShoreCrab"));
+    if (!TestNotNull(TEXT("Crab form"), Form) || !TestNotNull(TEXT("Skeletal crab body"), Form->SkeletalBody.Get()))
+    {
+        return false;
+    }
+    TestEqual(TEXT("Two claws and eight legs"), Form->RewardCatalog.Num(), 10);
+    TestEqual(TEXT("Five universal sockets"), Form->Slots.Num(), 5);
+    TSet<const USkeletalMesh*> Meshes;
+    for (const ULimbDataAsset* Asset : Form->RewardCatalog)
+    {
+        if (!TestNotNull(TEXT("Reward asset"), Asset))
+            return false;
+        const FLimbData& Part = Asset->Data;
+        TestTrue(TEXT("Individual part mesh"), Part.SkeletalMesh && Part.SkeletalMesh != Form->SkeletalBody);
+        TestTrue(TEXT("Each reward has its own mesh"), !Meshes.Contains(Part.SkeletalMesh.Get()));
+        Meshes.Add(Part.SkeletalMesh.Get());
+        TestTrue(TEXT("Pickup and motion assets exist"), Part.Icon && Part.MountedAnimation && Part.MovingAnimation);
+        if (Part.SkeletalMesh && Part.MountedAnimation && Part.MovingAnimation)
+        {
+            TestTrue(TEXT("Both clips are compatible with the part skeleton"),
+                Part.MountedAnimation->GetSkeleton() == Part.SkeletalMesh->GetSkeleton()
+                && Part.MovingAnimation->GetSkeleton() == Part.SkeletalMesh->GetSkeleton());
+        }
+    }
+
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Transient world"), World))
+        return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    ACharacter* Character = World->SpawnActor<ACharacter>();
+    auto* Manager = NewObject<ULimbManagerComponent>(Character);
+    Manager->RegisterComponent();
+    Manager->ActiveLifeForm = ELimbLifeForm::ShoreCrab;
+    Manager->bEnablePrototypePickup = true;
+    Manager->TorsoWalkAnimation = Form->Walk;
+    const ULimbDataAsset* Claw = nullptr;
+    for (const ULimbDataAsset* Asset : Form->RewardCatalog)
+    {
+        if (Asset && Asset->Data.Type == ELimbType::Claw)
+        {
+            Claw = Asset;
+            break;
+        }
+    }
+    if (!TestNotNull(TEXT("Claw reward"), Claw))
+        return false;
+    for (const FLimbSlotData& Definition : Form->Slots)
+    {
+        auto* Slot = NewObject<ULimbSlotComponent>(Character);
+        Slot->SlotId = Definition.Id;
+        Slot->SlotType = Definition.Type;
+        Slot->SetupAttachment(Character->GetRootComponent());
+        Slot->RegisterComponent();
+        if (!TestTrue(TEXT("Any socket accepts the claw"),
+            Manager->RegisterSlot(Slot) && Manager->AttachLimb(Claw->Data, Definition.Id)))
+            return false;
+    }
+    TestEqual(TEXT("Five claws can coexist"), Manager->CountMountedType(ELimbType::Claw), 5);
+    Character->GetCharacterMovement()->Velocity = FVector(0, 85, 0);
+    Manager->TickComponent(.016f, LEVELTICK_All, nullptr);
+    // The test has no torso; inspect the five skeletal instances directly.
+    TInlineComponentArray<USkeletalMeshComponent*> Skeletal(Character);
+    TSet<int32> Phases;
+    for (USkeletalMeshComponent* Mesh : Skeletal)
+    {
+        if (Mesh != Character->GetMesh() && Mesh->GetSingleNodeInstance())
+        {
+            TestTrue(TEXT("Each mounted claw plays its own walk instance"),
+                Mesh->GetSingleNodeInstance()->GetCurrentAsset() == Claw->Data.MovingAnimation);
+            Phases.Add(FMath::RoundToInt(Mesh->GetPosition() * 1000.f));
+        }
+    }
+    TestEqual(TEXT("Five different claw phases"), Phases.Num(), 5);
+    const FName Removed = Form->Slots[0].Id;
+    TestTrue(TEXT("Remove a claw"), Manager->RemoveLimb(Removed));
+    TestEqual(TEXT("Other claws remain mounted"), Manager->CountMountedType(ELimbType::Claw), 4);
+    TestTrue(TEXT("Remount a claw"), Manager->AttachLimb(Claw->Data, Removed));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEncounterLifeFormsTest, "ErashuJam.Limbs.EncounterLifeForms",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FEncounterLifeFormsTest::RunTest(const FString& Parameters)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Transient encounter"), World))
+    {
+        return false;
+    }
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    ACharacter* Character = World->SpawnActor<ACharacter>();
+    ULimbManagerComponent* Manager = NewObject<ULimbManagerComponent>(Character);
+    Manager->RegisterComponent();
+    UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+    for (const ELimbLifeForm LifeForm : {ELimbLifeForm::Axolotl, ELimbLifeForm::ShoreCrab,
+        ELimbLifeForm::TreeFrog, ELimbLifeForm::WaterDragon})
+    {
+        ULimbFormData* Profile = NewObject<ULimbFormData>(Manager);
+        Profile->Form = LifeForm;
+        Profile->StaticBody = Mesh;
+        Profile->WalkSpeed = 85.f + static_cast<int32>(LifeForm) * 10.f;
+        for (int32 Index = 0; Index < 5; ++Index)
+        {
+            Profile->Slots.AddDefaulted_GetRef().Id = FName(*FString::Printf(TEXT("Socket%d"), Index));
+        }
+        Manager->CampaignForms.Add(Profile);
+    }
+    if (!TestTrue(TEXT("Existing encounter enables form profiles"), Manager->EnableEncounterLifeForms()))
+    {
+        return false;
+    }
+    TestEqual(TEXT("First form"), Manager->GetFormLevel(), 1);
+    const UStaticMeshComponent* Body = Character->FindComponentByClass<UStaticMeshComponent>();
+    if (!TestNotNull(TEXT("The encounter body is visible"), Body))
+    {
+        return false;
+    }
+    TestTrue(TEXT("The encounter model uses the enlarged scale"), Body->GetRelativeScale3D().Equals(FVector(1.35)));
+    const FBoxSphereBounds BodyBounds = Body->CalcBounds(Body->GetRelativeTransform());
+    const double Bottom = BodyBounds.Origin.Z - BodyBounds.BoxExtent.Z;
+    TestTrue(TEXT("The visible body sits just above the player's capsule base"),
+        FMath::IsNearlyEqual(Bottom + Character->GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(), 6.0, .1));
+
+    FLimbData Part;
+    Part.Id = TEXT("Reward");
+    Part.Type = ELimbType::Arm;
+    Part.StaticMesh = Mesh;
+    for (int32 Stage = 1; Stage <= 4; ++Stage)
+    {
+        const TArray<ULimbSlotComponent*> FormSlots = Manager->GetSlots();
+        if (!TestEqual(TEXT("The active form has five slots"), FormSlots.Num(), 5))
+        {
+            return false;
+        }
+        for (int32 Index = 0; Index < FormSlots.Num(); ++Index)
+        {
+            if (!TestTrue(TEXT("The encounter places a reward in the chosen slot"),
+                Manager->AttachLimb(Part, FormSlots[Index]->GetRuntimeId())))
+            {
+                return false;
+            }
+        }
+        TestEqual(TEXT("Transition follows the configured order and stops at Water Dragon"),
+            Manager->GetFormLevel(), FMath::Min(Stage + 1, 4));
+        TestEqual(TEXT("Stored and mounted reward history is preserved"), Manager->CountOwnedType(ELimbType::Arm), Stage * 5);
+    }
+    TestTrue(TEXT("Water Dragon completes the encounter form cycle"), Manager->bCampaignComplete);
+    TestEqual(TEXT("Final form retains its mounted rewards"), Manager->CountMountedType(ELimbType::Arm), 5);
+    TestEqual(TEXT("The same possessed actor is retained"), Manager->GetOwner(), static_cast<AActor*>(Character));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLimbCampaignWorldTest, "ErashuJam.Limbs.ManualCampaignWorld",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FLimbCampaignWorldTest::RunTest(const FString& Parameters)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Transient test world"), World))
+    {
+        return false;
+    }
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    ACharacter* Character = World->SpawnActor<ACharacter>();
+    UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+    if (!TestNotNull(TEXT("Player"), Character) || !TestNotNull(TEXT("Test mesh"), Mesh))
+    {
+        return false;
+    }
+    ULimbManagerComponent* Manager = NewObject<ULimbManagerComponent>(Character);
+    Manager->RegisterComponent();
+    Manager->bUseManualLimbCampaign = true;
+    USpringArmComponent* CameraArm = NewObject<USpringArmComponent>(Character);
+    CameraArm->SetupAttachment(Character->GetRootComponent());
+    CameraArm->TargetArmLength = 300.f;
+    CameraArm->RegisterComponent();
+    const auto AddForm = [&](ELimbLifeForm Form)
+    {
+        ULimbFormData* Profile = NewObject<ULimbFormData>(Manager);
+        Profile->Form = Form;
+        Profile->StaticBody = Mesh;
+        for (int32 SlotIndex = 1; SlotIndex <= 5; ++SlotIndex)
+        {
+            FLimbSlotData& Slot = Profile->Slots.AddDefaulted_GetRef();
+            Slot.Id = FName(*FString::Printf(TEXT("Socket%d"), SlotIndex));
+        }
+        Manager->CampaignForms.Add(Profile);
+    };
+    AddForm(ELimbLifeForm::Axolotl);
+    AddForm(ELimbLifeForm::ShoreCrab);
+    const auto AddPickup = [&](ELimbLifeForm Form, FName Id, ELimbType Type, FVector Location)
+    {
+        ALimbPickup* Pickup = World->SpawnActor<ALimbPickup>(Location, FRotator::ZeroRotator);
+        Pickup->Form = Form;
+        Pickup->InstanceId = Id;
+        Pickup->LimbOverride.Id = TEXT("TestLimb");
+        Pickup->LimbOverride.StaticMesh = Mesh;
+        Pickup->LimbOverride.Type = Type;
+    };
+    for (int32 Index = 1; Index <= 6; ++Index)
+    {
+        AddPickup(ELimbLifeForm::Axolotl, FName(*FString::Printf(TEXT("Arm%d"), Index)), ELimbType::Arm,
+            FVector(Index <= 5 ? Index : 500, 0, 0));
+    }
+    AddPickup(ELimbLifeForm::Axolotl, TEXT("Arm1"), ELimbType::Arm, FVector(2, 0, 0));
+    AddPickup(ELimbLifeForm::ShoreCrab, TEXT("Crab1"), ELimbType::Claw, FVector(450, 0, 0));
+    AddExpectedError(TEXT("duplicate pickup ID"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedError(TEXT("no manually placed pickups"), EAutomationExpectedErrorFlags::Contains, 2);
+    Manager->BeginManualLimbCampaign();
+    TestEqual(TEXT("Duplicate ID is excluded"), Manager->GetStageProgress(ELimbLifeForm::Axolotl).Total, 6);
+    TestEqual(TEXT("Other stage tracked separately"), Manager->GetStageProgress(ELimbLifeForm::ShoreCrab).Total, 1);
+    const auto Slots = Manager->GetSlots();
+    if (!TestEqual(TEXT("Five slots"), Slots.Num(), 5))
+    {
+        return false;
+    }
+    for (int32 Index = 0; Index < Slots.Num(); ++Index)
+    {
+        if (!TestTrue(TEXT("Collect only the current stage"), Manager->PickUpNearestLimb()))
+        {
+            return false;
+        }
+        const auto Inventory = Manager->GetLimbInventory();
+        if (!TestEqual(TEXT("No automatic attachment"), Inventory.Num(), 1))
+        {
+            return false;
+        }
+        if (!TestTrue(TEXT("Arm fits any socket"), Manager->AttachLimb(Inventory[0], Slots[Index]->GetRuntimeId())))
+        {
+            return false;
+        }
+        if (Index == 0)
+        {
+            const FName SlotId = Slots[Index]->GetRuntimeId();
+            if (!TestTrue(TEXT("Remove a limb into inventory"), Manager->ReturnLimbToInventory(SlotId))
+                || !TestTrue(TEXT("Remount the returned limb"), Manager->AttachLimb(Inventory[0], SlotId))
+                || !TestTrue(TEXT("Drop the same limb"), Manager->DropLimb(SlotId))
+                || !TestTrue(TEXT("Recollect the dropped limb"), Manager->PickUpNearestLimb())
+                || !TestTrue(TEXT("Remount the dropped limb"), Manager->AttachLimb(Inventory[0], SlotId)))
+            {
+                return false;
+            }
+            TestEqual(TEXT("Returning and recollecting do not increase history"), Manager->GetRunHistory().FindRef(ELimbType::Arm), 1);
+        }
+    }
+    TestEqual(TEXT("Five different arms trigger growth"), Manager->GrowthCount, 1);
+    TestEqual(TEXT("Growth frees sockets"), Manager->CountMountedType(ELimbType::Arm), 0);
+    Manager->GrowthStartTime = World->GetTimeSeconds() - 1.0;
+    Manager->UpdateCampaignGrowth();
+    TestTrue(TEXT("Growth scales the character and root capsule"), Character->GetActorScale3D().Z > 1.0);
+    TestTrue(TEXT("Growth keeps more camera clearance"), CameraArm->TargetArmLength > 300.f);
+    TestTrue(TEXT("Grown movement speed uses the form scale"), Character->GetCharacterMovement()->MaxWalkSpeed > 85.f);
+
+    TestEqual(TEXT("Growth keeps all historical arms"), Manager->GetRunHistory().FindRef(ELimbType::Arm), 5);
+    TestFalse(TEXT("The same pickup cannot be counted again"), Manager->PickUpNearestLimb());
+    Character->SetActorLocation(FVector(500, 0, 0));
+    if (!TestTrue(TEXT("Last pickup collected"), Manager->PickUpNearestLimb()))
+    {
+        return false;
+    }
+    TestTrue(TEXT("Sixth pickup evolves without a second full set"), Manager->ActiveLifeForm == ELimbLifeForm::ShoreCrab);
+    TestEqual(TEXT("Six historical arms survive evolution"), Manager->GetRunHistory().FindRef(ELimbType::Arm), 6);
+    TestEqual(TEXT("Future-stage claw is still uncollected"), Manager->GetStageProgress(ELimbLifeForm::ShoreCrab).Collected, 0);
+
+    ULimbHistorySave* Save = NewObject<ULimbHistorySave>();
+    TestTrue(TEXT("Run can be archived explicitly"), Save->AccumulateRun(Manager->CampaignRunId, Manager->GetRunHistory()));
+    TestFalse(TEXT("Archiving the same run twice is idempotent"), Save->AccumulateRun(Manager->CampaignRunId, Manager->GetRunHistory()));
+    TestEqual(TEXT("Lifetime archive counts the run once"), Save->LifetimeCollected.FindRef(ELimbType::Arm), 6);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLimbCampaignThresholdsTest, "ErashuJam.Limbs.ManualCampaignThresholds",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FLimbCampaignThresholdsTest::RunTest(const FString& Parameters)
+{
+    FLimbStageProgress Empty;
+    TestFalse(TEXT("An empty stage cannot advance"), Empty.IsComplete());
+    for (int32 Count : {1, 3, 5, 12, 50, 63})
+    {
+        FLimbStageProgress Stage;
+        for (int32 Index = 0; Index < Count; ++Index)
+        {
+            Stage.Register(Index % 2 == 0 ? ELimbType::Arm : ELimbType::Claw);
+        }
+        TestFalse(TEXT("Discovery alone does not complete the stage"), Stage.IsComplete());
+        for (int32 Index = 0; Index < Count; ++Index)
+        {
+            TestFalse(TEXT("A stage with any remaining pickup cannot advance"), Stage.IsComplete());
+            Stage.Record(Index % 2 == 0 ? ELimbType::Arm : ELimbType::Claw);
+        }
+        TestTrue(TEXT("The authored count controls completion"), Stage.IsComplete());
+        TestEqual(TEXT("All pickups are accounted for"), Stage.Collected, Count);
+        TestEqual(TEXT("No pickups remain"), Stage.Remaining, 0);
+        TestEqual(TEXT("Per-type history"), Stage.CollectedByType.FindRef(ELimbType::Arm), (Count + 1) / 2);
+        TestEqual(TEXT("Progress reaches one"), Stage.Progress, 1.f);
+    }
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAxolotlCombinationsTest, "ErashuJam.Limbs.AxolotlCombinations",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
