@@ -162,6 +162,7 @@ class ERASHUUIUX_API AErashuAnatomyPreview : public AActor
     void Orbit(float DeltaYaw, float DeltaPitch);
     void Zoom(float Amount);
     void ResetView();
+    void SetSocketInspectionView(bool bRear);
     FVector2D ProjectMount(FName Id, FVector2D Size, bool &bVisible) const;
     FVector GetMountPosition(FName Id) const;
     void Render();
@@ -175,6 +176,7 @@ class ERASHUUIUX_API AErashuAnatomyPreview : public AActor
     void AddPart(USceneComponent *Parent, FVector Start, FVector End, float Radius, bool bMetal = false);
     void ClearModules();
     double LastPreviewFrame = 0.;
+    bool bSocketInspection = false;
 };
 class SErashuSettingsPanel;
 class SErashuAssemblyPanel;
