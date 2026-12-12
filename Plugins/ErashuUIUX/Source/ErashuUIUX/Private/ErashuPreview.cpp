@@ -286,6 +286,16 @@ void AErashuAnatomyPreview::SnapshotActor(AActor *Source)
         SnapshotComponents.Add(Copy);
         SnapshotByName.Add(Original->GetFName(), Copy);
     }
+    FBox Bounds(ForceInit);
+    for(auto& Item:SnapshotComponents)if(auto* Mesh=Cast<UMeshComponent>(Item.Get()))Bounds+=Mesh->CalcBounds(Mesh->GetComponentTransform()).GetBox();
+    if(Bounds.IsValid){
+        FVector Offset=FVector(0,0,100)-(Bounds.GetCenter()-GetActorLocation());
+        for(auto& Item:SnapshotComponents)if(auto* Mesh=Cast<UMeshComponent>(Item.Get()))Mesh->AddRelativeLocation(Offset);
+        if(Definition){Definition=DuplicateObject<UErashuAnatomyDefinition>(Definition,this);Definition->SetFlags(RF_Transient);for(auto& Mount:Definition->Mounts)Mount.LocalPosition+=Offset;}
+        const FVector Extent=Bounds.GetExtent();
+        const float Fit=FMath::Max(float(Extent.Y),float(Extent.Z))/FMath::Tan(FMath::DegreesToRadians(Capture->FOVAngle*.5f))*1.15f+float(Extent.X);
+        Distance=FMath::Max(276.f,Fit+66.f);Orbit(0,0);
+    }
     Capture->ClearShowOnlyComponents();
     Capture->ShowOnlyActorComponents(this);
     Render();
