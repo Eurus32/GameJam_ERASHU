@@ -175,6 +175,8 @@ class ERASHUUIUX_API AErashuAnatomyPreview : public AActor
     void AddPart(USceneComponent *Parent, FVector Start, FVector End, float Radius, bool bMetal = false);
     void ClearModules();
     double LastPreviewFrame = 0.;
+    float MinimumFitDistance = 210.f;
+    void FitVisibleMeshes();
 };
 class SErashuSettingsPanel;
 class SErashuAssemblyPanel;
