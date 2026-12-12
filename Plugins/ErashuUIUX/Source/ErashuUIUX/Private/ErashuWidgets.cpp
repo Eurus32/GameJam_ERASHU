@@ -1,4 +1,7 @@
 #include "ErashuUIUX.h"
+#include "ErashuPondStyle.h"
+#include "Components/NativeWidgetHost.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
 #include "CommonInputModeTypes.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/CanvasPanel.h"
@@ -42,14 +45,11 @@ FLinearColor C(const TCHAR *Hex)
 {
     return FLinearColor(FColor::FromHex(Hex));
 }
-const FLinearColor Ivory = C(TEXT("E8E0C9")), Muted = C(TEXT("A5B7AE")), Gold = C(TEXT("C1AA77")),
-                   Teal = C(TEXT("83C2B2")), Red = C(TEXT("D9897C")), Dark = C(TEXT("081719"));
+const FLinearColor Ivory = ErashuPond::Cream(), Muted = C(TEXT("BCD0BA")), Gold = ErashuPond::Coral(),
+                   Teal = ErashuPond::Mint(), Red = ErashuPond::Coral(), Dark = ErashuPond::Forest();
 FSlateFontInfo Font(int32 Size = 24, bool Serif = false)
 {
-    return FSlateFontInfo(
-        LoadObject<UFont>(nullptr, Serif ? TEXT("/Game/UIUX/Revision2/Fonts/TitleSerif_Font.TitleSerif_Font")
-                                         : TEXT("/Game/UIUX/Revision2/Fonts/BodySans_Font.BodySans_Font")),
-        Size, "Default");
+    return ErashuPond::Font(Size, Serif);
 }
 const FSlateBrush *White()
 {
@@ -58,9 +58,9 @@ const FSlateBrush *White()
 const FButtonStyle *ButtonStyle()
 {
     static FButtonStyle Style = FButtonStyle()
-                                    .SetNormal(FSlateColorBrush(C(TEXT("122A2B"))))
-                                    .SetHovered(FSlateColorBrush(C(TEXT("254640"))))
-                                    .SetPressed(FSlateColorBrush(C(TEXT("3A5144"))))
+                                    .SetNormal(FSlateRoundedBoxBrush(C(TEXT("204A49")), 14.f, C(TEXT("618780")), 1.f))
+                                    .SetHovered(FSlateRoundedBoxBrush(C(TEXT("315E56")), 14.f, Gold, 2.f))
+                                    .SetPressed(FSlateRoundedBoxBrush(C(TEXT("163D3C")), 14.f, Gold, 2.f))
                                     .SetNormalPadding(FMargin(18, 12))
                                     .SetPressedPadding(FMargin(18, 14, 18, 10));
     return &Style;
@@ -196,6 +196,7 @@ void Number(UObject *O, FName Name, double V)
         P->SetPropertyValue_InContainer(O, V);
 }
 } // namespace EUI
+#include "ErashuPondMenu.h"
 
 class SErashuSettingsPanel : public SCompoundWidget
 {
@@ -1592,6 +1593,16 @@ TSharedRef<SWidget> UErashuWorkbenchOverlay::RebuildWidget()
         Legacy = CreateWidget<UUserWidget>(GetOwningPlayer(), Old);
         if (auto *Native = FindFProperty<FBoolProperty>(Old, "NativePanels"))
             Native->SetPropertyValue_InContainer(Legacy, true);
+        TArray<UWidget *> ThemeLabels;
+        Legacy->WidgetTree->GetAllWidgets(ThemeLabels);
+        for (auto *Item : ThemeLabels)
+            if (auto *Label = Cast<UTextBlock>(Item))
+            {
+                auto Original = Label->GetFont();
+                Label->SetFont(ErashuPond::Font(Original.Size, true));
+                Label->SetColorAndOpacity(ErashuPond::Cream());
+            }
+        for(auto* Item:ThemeLabels)if(auto* Text=Cast<URichTextBlock>(Item)){Text->SetDefaultFont(ErashuPond::Font(22,true));Text->SetDefaultColorAndOpacity(ErashuPond::Cream());}
         auto *LegacySlot = Canvas->AddChildToCanvas(Legacy);
         LegacySlot->SetAnchors(FAnchors(0, 0, 1, 1));
         LegacySlot->SetOffsets(FMargin());
@@ -1620,6 +1631,13 @@ TSharedRef<SWidget> UErashuWorkbenchOverlay::RebuildWidget()
             Navigate(1);
             EUI::Model(this)->TestAudio("Interface");
         };
+        PondMenuHost = WidgetTree->ConstructWidget<UNativeWidgetHost>();
+        SAssignNew(PondMenu, SErashuPondMenu).Owner(this);
+        PondMenuHost->SetContent(PondMenu.ToSharedRef());
+        auto *ThemeSlot = Canvas->AddChildToCanvas(PondMenuHost);
+        ThemeSlot->SetAnchors(FAnchors(0, 0, 1, 1));
+        ThemeSlot->SetOffsets(FMargin());
+        ThemeSlot->SetZOrder(50);
         EUI::Model(this)->PreviewAudio(EUI::Model(this)->Committed);
     }
     return Super::RebuildWidget();
@@ -1638,8 +1656,16 @@ void UErashuWorkbenchOverlay::NativeTick(const FGeometry &G, float D)
     if (!Legacy)
         return;
     int32 Screen = EUI::Int(Legacy, "CurrentScreen");
+    if (PondMenuHost)
+        PondMenuHost->SetVisibility(Screen == 0 || Screen == 2 || Screen == 4 ? ESlateVisibility::Visible
+                                                                              : ESlateVisibility::Collapsed);
     if (Screen != LastScreen)
     {
+        if ((Screen == 0 || Screen == 2 || Screen == 4) && PondMenu)
+        {
+            PondMenu->Enter();
+            FocusDelay = .36f;
+        }
         if (Screen == 5)
         {
             SettingsPanel->BeginEditing();
@@ -1665,6 +1691,8 @@ void UErashuWorkbenchOverlay::NativeTick(const FGeometry &G, float D)
         FocusDelay -= D;
         if (FocusDelay <= 0 && Screen == 3 && AssemblyPanel->Panel)
             FSlateApplication::Get().SetKeyboardFocus(AssemblyPanel->Panel->View);
+        if (FocusDelay <= 0 && (Screen == 0 || Screen == 2 || Screen == 4) && PondMenu)
+            PondMenu->Focus();
         if (FocusDelay <= 0 && Screen == 5 && SettingsPanel->Panel)
             FSlateApplication::Get().SetKeyboardFocus(SettingsPanel->Panel->FirstTab);
     }
@@ -1740,6 +1768,14 @@ FReply UErashuWorkbenchOverlay::NativeOnPreviewKeyDown(const FGeometry &G, const
 {
     int32 Screen = Legacy ? EUI::Int(Legacy, "CurrentScreen") : -1;
     FKey Key = E.GetKey();
+    if (PondMenu && (Screen == 0 || Screen == 2 || Screen == 4) && Key == EKeys::Escape)
+    {
+        if (PondMenu->Confirm)
+            PondMenu->Confirm = 0;
+        else if (Screen == 2)
+            ShowScreen(1);
+        return FReply::Handled();
+    }
     auto *M = EUI::Model(this);
     if (bLiveSession && Screen == 4 && Key == EKeys::R)
     {
@@ -1815,8 +1851,18 @@ FReply UErashuWorkbenchOverlay::NativeOnPreviewKeyDown(const FGeometry &G, const
     }
     return Super::NativeOnPreviewKeyDown(G, E);
 }
+void UErashuWorkbenchOverlay::ReleaseSlateResources(bool bReleaseChildren)
+{
+    if (PondMenuHost)
+        PondMenuHost->SetContent(SNullWidget::NullWidget);
+    PondMenu.Reset();
+    Super::ReleaseSlateResources(bReleaseChildren);
+}
 void UErashuWorkbenchOverlay::NativeDestruct()
 {
+    if (PondMenuHost)
+        PondMenuHost->SetContent(SNullWidget::NullWidget);
+    PondMenu.Reset();
     if (AssemblyPanel && AssemblyPanel->Preview)
         AssemblyPanel->Preview->Destroy();
     Super::NativeDestruct();
@@ -1826,14 +1872,19 @@ AErashuUIHost::AErashuUIHost()
     // Keep native-loaded UI packages reachable by the cooker without changing shared packaging settings.
     CookDependencies.Add(LoadClass<UUserWidget>(
         nullptr, TEXT("/Game/UIUX/Revision2/Widgets/WBP_AnatomyWorkbench.WBP_AnatomyWorkbench_C")));
-    for (const TCHAR *Path : {TEXT("/Game/UIUX/Revision3/DA_Anatomy.DA_Anatomy"),
-                              TEXT("/Game/UIUX/Revision3/Art/M_UIInspection.M_UIInspection"),
-                              TEXT("/Game/UIUX/Revision3/Art/M_PreviewBone.M_PreviewBone"),
-                              TEXT("/Game/UIUX/Revision3/Art/M_PreviewMetal.M_PreviewMetal"),
-                              TEXT("/Game/UIUX/Revision3/Audio/SC_Music.SC_Music"),
-                              TEXT("/Game/UIUX/Revision3/Audio/SC_Effects.SC_Effects"),
-                              TEXT("/Game/UIUX/Revision3/Audio/SC_Interface.SC_Interface"),
-                              TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), TEXT("/Engine/BasicShapes/Sphere.Sphere")})
+    for (const TCHAR *Path :
+         {TEXT("/Game/UIUX/Revision3/DA_Anatomy.DA_Anatomy"),
+          TEXT("/Game/UIUX/Revision3/Art/M_UIInspection.M_UIInspection"),
+          TEXT("/Game/UIUX/Revision3/Art/M_PreviewBone.M_PreviewBone"),
+          TEXT("/Game/UIUX/Revision3/Art/M_PreviewMetal.M_PreviewMetal"),
+          TEXT("/Game/UIUX/Revision3/Audio/SC_Music.SC_Music"),
+          TEXT("/Game/UIUX/Revision3/Audio/SC_Effects.SC_Effects"),
+          TEXT("/Game/UIUX/Revision3/Audio/SC_Interface.SC_Interface"),
+          TEXT("/Game/UIUX/PondTheme/Art/T_PondMenu.T_PondMenu"),
+          TEXT("/Game/UIUX/PondTheme/Art/T_AxolotlHead.T_AxolotlHead"), TEXT("/Game/UIUX/PondTheme/Art/T_Arm.T_Arm"),
+          TEXT("/Game/UIUX/PondTheme/Art/T_Leg.T_Leg"), TEXT("/Game/UIUX/PondTheme/Fonts/PondTitle.PondTitle"),
+          TEXT("/Game/UIUX/PondTheme/Fonts/PondBody.PondBody"), TEXT("/Engine/BasicShapes/Cylinder.Cylinder"),
+          TEXT("/Engine/BasicShapes/Sphere.Sphere")})
         CookDependencies.Add(LoadObject<UObject>(nullptr, Path));
 }
 void AErashuUIHost::BeginPlay()
