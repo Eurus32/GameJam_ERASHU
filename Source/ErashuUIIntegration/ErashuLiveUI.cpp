@@ -273,6 +273,10 @@ TSharedRef<SWidget> UErashuLiveLimbWidget::RebuildWidget()
             SocketAngles.Add(ScreenAngle(Mounts[I]) - PI*.5f);
             Mounts[I].Label = FText::FromString(FString::Printf(TEXT("%d · %s"),I+1,*Live::SlotName(Mounts[I].Id).ToString()));
         }
+        // Closely projected quadruped anchors share a bearing; keep all sectors readable.
+        float MinimumGap=2*PI;
+        for(int32 I=0; I<SocketAngles.Num(); ++I){float Next=SocketAngles[(I+1)%SocketAngles.Num()]+(I==SocketAngles.Num()-1?2*PI:0);MinimumGap=FMath::Min(MinimumGap,Next-SocketAngles[I]);}
+        if(MinimumGap<.35f)for(int32 I=0; I<SocketAngles.Num(); ++I)SocketAngles[I]=-PI*.5f+I*2*PI/SocketAngles.Num();
     }
     SAssignNew(Wheel, SErashuLimbWheel).Owner(this);
     return Wheel.ToSharedRef();
