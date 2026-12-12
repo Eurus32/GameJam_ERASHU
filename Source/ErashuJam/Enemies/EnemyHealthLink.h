@@ -8,6 +8,7 @@ class AController;
 class UDamageType;
 
 DECLARE_MULTICAST_DELEGATE_TwoParams(FEnemyHealthDied, AActor*, AController*);
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FEnemyHealthDamageApplied, AActor*, AController*, float);
 
 UCLASS()
 class UEnemyHealthLink : public UActorComponent
@@ -16,6 +17,7 @@ class UEnemyHealthLink : public UActorComponent
 
 public:
     FEnemyHealthDied OnDied;
+    FEnemyHealthDamageApplied OnDamageApplied;
     bool Connect(TSubclassOf<UActorComponent> HealthClass, float MissingHealthOverride);
     void ScaleStartingHealth(float Scale);
     bool IsDead() const { return bDead; }

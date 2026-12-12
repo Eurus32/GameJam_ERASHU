@@ -15,6 +15,7 @@ class ULimbManagerComponent;
 class UUserWidget;
 class UNiagaraSystem;
 class UPondSpawnDirector;
+class UPondCombatFeedbackWidget;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FEncounterWindup, ACharacter*, Enemy, float, Seconds);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FEncounterEnemyDefeated, AActor*, Enemy, int32, ExperienceAward);
@@ -154,6 +155,7 @@ private:
     UPROPERTY() TSubclassOf<ACharacter> LoadedEnemyClass;
     UPROPERTY() TSubclassOf<UActorComponent> LoadedHealthClass;
     UPROPERTY() TObjectPtr<UUserWidget> DefeatWidget;
+    UPROPERTY() TObjectPtr<UPondCombatFeedbackWidget> CombatFeedback;
     TWeakObjectPtr<ACharacter> Player;
     TWeakObjectPtr<ULimbManagerComponent> PlayerLimbs;
     FTimerHandle PulseHandle;
@@ -170,6 +172,7 @@ private:
     UEnemyHealthLink* ConnectHealth(AActor* Actor, float MissingHealthOverride = 0.f);
     void UpdateEnemy(ACharacter& Enemy, FEnemyState& State, ACharacter& Target, double Now);
     void AutoAttack(ACharacter& Target, double Now);
+    void HandleDamageApplied(AActor* Target, AController* DamageInstigator, float Damage);
     void HandleEnemyDeath(AActor* Actor, AController* DamageInstigator, ACharacter* Enemy);
     bool RemoveEnemy(const AActor* Enemy);
     UFUNCTION() void HandleEnemyEndPlay(AActor* Enemy, EEndPlayReason::Type Reason);
