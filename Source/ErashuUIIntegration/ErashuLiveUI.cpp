@@ -202,7 +202,7 @@ bool UErashuLiveLimbWidget::Commit(const TMap<FName, FName> &Draft, FText &Error
         return false;
     auto Existing = Live::Attached(Manager);
     int32 Added = 0;
-    FName Slot, Id;
+    FName SlotId, Id;
     for (auto &P : Existing)
         if (Draft.FindRef(P.Key) != P.Value.Data.Id)
         {
@@ -213,7 +213,7 @@ bool UErashuLiveLimbWidget::Commit(const TMap<FName, FName> &Draft, FText &Error
         if (!Existing.Contains(P.Key))
         {
             ++Added;
-            Slot = P.Key;
+            SlotId = P.Key;
             Id = P.Value;
         }
     if (Added != 1)
@@ -223,13 +223,13 @@ bool UErashuLiveLimbWidget::Commit(const TMap<FName, FName> &Draft, FText &Error
     }
     auto Options = Manager->GetCurrentOptions();
     int32 I = Options.IndexOfByPredicate([Id](const auto &D) { return D.Id == Id; });
-    if (I == INDEX_NONE || !Manager->CanPlaceUpgradeAt(Options[I], Slot))
+    if (I == INDEX_NONE || !Manager->CanPlaceUpgradeAt(Options[I], SlotId))
     {
         Error = FText::FromString(TEXT("Geliştirme seçeneği artık geçerli değil."));
         return false;
     }
     TGuardValue<bool> Guard(bCommitting, true);
-    if (!Manager->SelectLimb(I) || !Manager->PreviewLimb(Slot) || !Manager->ConfirmPlacement())
+    if (!Manager->SelectLimb(I) || !Manager->PreviewLimb(SlotId) || !Manager->ConfirmPlacement())
     {
         Error = FText::FromString(TEXT("Uzuv takılamadı. Seçimin korunuyor."));
         return false;

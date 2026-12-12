@@ -1592,9 +1592,9 @@ TSharedRef<SWidget> UErashuWorkbenchOverlay::RebuildWidget()
         Legacy = CreateWidget<UUserWidget>(GetOwningPlayer(), Old);
         if (auto *Native = FindFProperty<FBoolProperty>(Old, "NativePanels"))
             Native->SetPropertyValue_InContainer(Legacy, true);
-        auto *Slot = Canvas->AddChildToCanvas(Legacy);
-        Slot->SetAnchors(FAnchors(0, 0, 1, 1));
-        Slot->SetOffsets(FMargin());
+        auto *CanvasSlot = Canvas->AddChildToCanvas(Legacy);
+        CanvasSlot->SetAnchors(FAnchors(0, 0, 1, 1));
+        CanvasSlot->SetOffsets(FMargin());
         SettingsPanel = CreateWidget<UErashuSettingsPanel>(GetOwningPlayer(), UErashuSettingsPanel::StaticClass());
         AssemblyPanel = CreateWidget<UErashuAssemblyPanel>(GetOwningPlayer(), UErashuAssemblyPanel::StaticClass());
         auto Mount = [&](const TCHAR *Name, UUserWidget *Child) {
@@ -1727,11 +1727,11 @@ void UErashuWorkbenchOverlay::ApplyVisualPreferences()
                 Scale = true;
             }
             if (Scale)
-                if (auto *Slot = Cast<UCanvasPanelSlot>(W->Slot))
+                if (auto *CanvasSlot = Cast<UCanvasPanelSlot>(W->Slot))
                 {
                     W->SetRenderTransformPivot(FVector2D::ZeroVector);
                     W->SetRenderScale(FVector2D(P.HudScale));
-                    W->SetRenderTranslation((Slot->GetPosition() - Anchor) * (P.HudScale - 1));
+                    W->SetRenderTranslation((CanvasSlot->GetPosition() - Anchor) * (P.HudScale - 1));
                 }
         }
     }
