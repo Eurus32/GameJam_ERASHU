@@ -7,6 +7,7 @@
 #include "LimbManagerComponent.generated.h"
 
 class APlayerController;
+class ACharacter;
 class APawn;
 class UInputComponent;
 class ULimbSlotComponent;
@@ -153,6 +154,7 @@ private:
     TWeakPtr<SWidget> PreviousFocus;
     FLimbStats CurrentModifiers;
     float AppliedSpeedBonus = 0.f;
+    float AppliedCapsuleHalfHeight = 0.f;
     int32 SelectedOption = INDEX_NONE;
     FName PreviewSlot;
     TMap<ELimbType, int32> CollectedLimbs;
@@ -178,6 +180,7 @@ private:
     void ClearPreview();
     void FinishUpgrade(bool bPlaced, FName LimbId, bool bNotify = true);
     void DestroyMountedLimb(FName SlotId);
+    void UpdateLegClearance(ACharacter& Character);
     void HandleSlotDestroyed(FName SlotId);
     bool MountLimb(const FLimbData& Data, FName SlotId, UMeshComponent* ExistingVisual);
     void SetupPrototypeTorso(UStaticMesh* Mesh);

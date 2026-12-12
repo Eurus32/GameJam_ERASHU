@@ -3,6 +3,7 @@
 #include "LimbManagerComponent.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/Border.h"
 #include "Components/TextBlock.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
@@ -79,15 +80,27 @@ bool FLimbSingleTorsoTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Reject incompatible type"), Manager->CanAttachLimb(IncompatibleLeg, Root->SlotId));
 
     const float BaseSpeed = Character->GetCharacterMovement()->MaxWalkSpeed;
-    TestTrue(TEXT("A leg can mount on a shoulder"), Manager->AttachLimb(*Leg, Root->SlotId));
+    const double BaseZ = Character->GetActorLocation().Z;
+    UCapsuleComponent* Capsule = Character->GetCapsuleComponent();
+    const float BaseHalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+    FLimbData LowLeg = *Leg;
+    LowLeg.AttachmentTransform.AddToTranslation(FVector(0, 0, -2.0 * BaseHalfHeight));
+    TestTrue(TEXT("A leg can mount on a shoulder"), Manager->AttachLimb(LowLeg, Root->SlotId));
+    const double RaisedZ = Character->GetActorLocation().Z;
+    TestTrue(TEXT("A leg below the capsule raises the character"), RaisedZ > BaseZ);
+    TestTrue(TEXT("Raising the character preserves the capsule bottom"),
+        FMath::IsNearlyEqual(RaisedZ - Capsule->GetScaledCapsuleHalfHeight(), BaseZ - BaseHalfHeight, 0.01));
     TestFalse(TEXT("Reject occupied slot"), Manager->AttachLimb(*Leg, Root->SlotId));
     TestEqual(TEXT("Mounted limb creates no slots"), Manager->GetSlots().Num(), 1);
     TestEqual(TEXT("Movement bonus applies"), Character->GetCharacterMovement()->MaxWalkSpeed,
         BaseSpeed + Leg->Modifiers.MovementSpeed);
     Manager->RecalculateCharacterStats();
+    TestEqual(TEXT("Recalculation does not raise the character again"), Character->GetActorLocation().Z, RaisedZ);
     TestEqual(TEXT("Recalculation is idempotent"), Character->GetCharacterMovement()->MaxWalkSpeed,
         BaseSpeed + Leg->Modifiers.MovementSpeed);
     TestTrue(TEXT("Remove the mounted limb"), Manager->RemoveLimb(Root->SlotId));
+    TestTrue(TEXT("Removing the leg restores the character height"), FMath::IsNearlyEqual(Character->GetActorLocation().Z, BaseZ, 0.01));
+    TestEqual(TEXT("Removing the leg restores the capsule"), Capsule->GetScaledCapsuleHalfHeight(), BaseHalfHeight);
     TestEqual(TEXT("Only the root slot remains"), Manager->GetSlots().Num(), 1);
     TestEqual(TEXT("Movement baseline restored"), Character->GetCharacterMovement()->MaxWalkSpeed, BaseSpeed);
     TestTrue(TEXT("Root accepts limbs again"), Manager->CanAttachLimb(*Leg, Root->SlotId));

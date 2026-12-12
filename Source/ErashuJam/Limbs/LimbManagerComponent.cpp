@@ -2,6 +2,7 @@
 
 #include "LimbSlotComponent.h"
 #include "LimbUpgradeWidget.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/InputComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -9,6 +10,7 @@
 #include "Engine/CollisionProfile.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/World.h"
 #include "Framework/Application/SlateUser.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -149,6 +151,10 @@ void ULimbManagerComponent::EndPlay(const EEndPlayReason::Type Reason)
     Slots.Reset();
     if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
     {
+        if (Reason == EEndPlayReason::Destroyed && !Character->IsActorBeingDestroyed())
+        {
+            UpdateLegClearance(*Character);
+        }
         if (UCharacterMovementComponent* Movement = Character->GetCharacterMovement())
         {
             Movement->MaxWalkSpeed = FMath::Max(0.f, Movement->MaxWalkSpeed - AppliedSpeedBonus);
@@ -696,6 +702,7 @@ void ULimbManagerComponent::RecalculateCharacterStats()
     }
     if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
     {
+        UpdateLegClearance(*Character);
         if (UCharacterMovementComponent* Movement = Character->GetCharacterMovement())
         {
             const float BaseSpeed = Movement->MaxWalkSpeed - AppliedSpeedBonus;
@@ -713,6 +720,61 @@ void ULimbManagerComponent::RecalculateCharacterStats()
         OnFormEvolved.Broadcast(FormLevel);
     }
     OnStatsChanged.Broadcast(CurrentModifiers);
+}
+
+void ULimbManagerComponent::UpdateLegClearance(ACharacter& Character)
+{
+    UCapsuleComponent* Capsule = Character.GetCapsuleComponent();
+    const float ShapeScale = Capsule->GetShapeScale();
+    if (ShapeScale <= UE_SMALL_NUMBER)
+    {
+        return;
+    }
+
+    const FVector Center = Capsule->GetComponentLocation();
+    const float CurrentHalfHeight = Capsule->GetUnscaledCapsuleHalfHeight();
+    float TargetHalfHeight = CurrentHalfHeight - AppliedCapsuleHalfHeight;
+    for (const auto& Pair : AttachedLimbs)
+    {
+        const FAttachedLimb& Limb = Pair.Value;
+        if (Limb.Data.Type == ELimbType::Leg && IsValid(Limb.Mesh))
+        {
+            const FBoxSphereBounds Bounds = Limb.Mesh->CalcBounds(Limb.Mesh->GetComponentTransform());
+            const double Bottom = Bounds.Origin.Z - Bounds.BoxExtent.Z;
+            TargetHalfHeight = FMath::Max(TargetHalfHeight, static_cast<float>((Center.Z - Bottom) / ShapeScale));
+        }
+    }
+
+    const float HeightChange = TargetHalfHeight - CurrentHalfHeight;
+    if (FMath::IsNearlyZero(HeightChange))
+    {
+        return;
+    }
+
+    // Shift the center by the size change so the bottom of the capsule stays in place.
+    const FVector Offset = FVector::UpVector * (HeightChange * ShapeScale);
+    const FQuat Rotation = Capsule->GetComponentQuat();
+    if (HeightChange > 0.f && Capsule->IsQueryCollisionEnabled())
+    {
+        FCollisionQueryParams Query(SCENE_QUERY_STAT(LimbClearance), false, &Character);
+        FCollisionResponseParams Responses;
+        Capsule->InitSweepCollisionParams(Query, Responses);
+        const FCollisionShape Shape = FCollisionShape::MakeCapsule(
+            Capsule->GetScaledCapsuleRadius(), TargetHalfHeight * ShapeScale);
+        if (GetWorld()->OverlapBlockingTestByChannel(Center + Offset, Rotation, Capsule->GetCollisionObjectType(),
+            Shape, Query, Responses))
+        {
+            return;
+        }
+    }
+
+    {
+        FScopedMovementUpdate MovementUpdate(Capsule, EScopedUpdate::DeferredUpdates);
+        Capsule->SetCapsuleHalfHeight(TargetHalfHeight, false);
+        Capsule->MoveComponent(Offset, Rotation, false);
+        AppliedCapsuleHalfHeight += HeightChange;
+    }
+    Character.GetCharacterMovement()->bForceNextFloorCheck = true;
 }
 
 TArray<ULimbSlotComponent*> ULimbManagerComponent::GetAvailableSlots(const FLimbData& Data) const
