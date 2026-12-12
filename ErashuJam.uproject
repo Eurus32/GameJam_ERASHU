@@ -8,6 +8,11 @@
 			"Name": "ErashuJam",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "ErashuUIIntegration",
+			"Type": "Runtime",
+			"LoadingPhase": "PostDefault"
 		}
 	],
 	"Plugins": [
@@ -57,7 +62,7 @@
 			]
 		},
 		{
-			"Name": "MCPClientToolset",
+			"Name": "ErashuUIUX",
 			"Enabled": true
 		}
 	]

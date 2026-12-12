@@ -1,0 +1,290 @@
+#include "ErashuUIUX.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "Engine/StaticMesh.h"
+#include "Kismet/KismetMathLibrary.h"
+AErashuAnatomyPreview::AErashuAnatomyPreview()
+{
+    PrimaryActorTick.bCanEverTick = false;
+    auto *Root = CreateDefaultSubobject<USceneComponent>(TEXT("Stage"));
+    SetRootComponent(Root);
+    DisplayRoot = CreateDefaultSubobject<USceneComponent>(TEXT("Turntable"));
+    DisplayRoot->SetupAttachment(Root);
+    Body = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("ReadOnlyBodyInstance"));
+    Body->SetupAttachment(DisplayRoot);
+    Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Body->SetRelativeRotation(FRotator(0, -90, 0));
+    Body->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+    Capture = CreateDefaultSubobject<USceneCaptureComponent2D>(TEXT("InspectionCapture"));
+    Capture->SetupAttachment(Root);
+    Capture->bCaptureEveryFrame = false;
+    Capture->bCaptureOnMovement = false;
+    Capture->FOVAngle = 35;
+    Capture->CaptureSource = ESceneCaptureSource::SCS_SceneColorHDR;
+    Capture->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
+    Capture->ShowFlags.SetMotionBlur(false);
+    Capture->ShowFlags.SetFog(false);
+    Capture->ShowFlags.SetAtmosphere(false);
+    Capture->ShowFlags.SetBloom(false);
+    auto *Key = CreateDefaultSubobject<UPointLightComponent>(TEXT("KeyLight"));
+    Key->SetupAttachment(Root);
+    Key->SetRelativeLocation(FVector(150, -140, 220));
+    Key->SetIntensity(16000);
+    Key->SetAttenuationRadius(650);
+    Key->SetLightColor(FLinearColor(1, .88, .68));
+    Key->SetCastShadows(false);
+    auto *Rim = CreateDefaultSubobject<UPointLightComponent>(TEXT("FillLight"));
+    Rim->SetupAttachment(Root);
+    Rim->SetRelativeLocation(FVector(-100, 140, 190));
+    Rim->SetIntensity(24000);
+    Rim->SetAttenuationRadius(650);
+    Rim->SetLightColor(FLinearColor(.38, .8, .75));
+    Rim->SetCastShadows(false);
+}
+void AErashuAnatomyPreview::InitializePreview(UErashuAnatomyDefinition *Data)
+{
+    Definition = Data;
+    BoneMaterial =
+        LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/UIUX/Revision3/Art/M_PreviewBone.M_PreviewBone"));
+    MetalMaterial =
+        LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/UIUX/Revision3/Art/M_PreviewMetal.M_PreviewMetal"));
+    if (!BoneMaterial)
+        BoneMaterial =
+            LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+    if (!MetalMaterial)
+        MetalMaterial = BoneMaterial;
+    if (Data && Data->BodyMesh)
+    {
+        Body->SetSkeletalMesh(Data->BodyMesh);
+        for (int32 I = 0; I < Body->GetNumMaterials(); ++I)
+            Body->SetMaterial(I, BoneMaterial);
+        for (FName Bone : Data->HiddenBodyBones)
+            Body->HideBoneByName(Bone, EPhysBodyOp::PBO_None);
+        Body->RefreshBoneTransforms();
+    }
+    Target = NewObject<UTextureRenderTarget2D>(this);
+    Target->RenderTargetFormat = RTF_RGBA16f;
+    Target->ClearColor = FLinearColor(.009f, .018f, .021f, 1);
+    Target->TargetGamma = 2.2;
+    Target->InitAutoFormat(1024, 1024);
+    Target->UpdateResourceImmediate(true);
+    Capture->TextureTarget = Target;
+    if (auto *Base =
+            LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/UIUX/Revision3/Art/M_UIInspection.M_UIInspection")))
+    {
+        CaptureMaterial = UMaterialInstanceDynamic::Create(Base, this);
+        CaptureMaterial->SetTextureParameterValue("Inspection", Target);
+    }
+    ResetView();
+    Capture->ShowOnlyActorComponents(this);
+    Render();
+}
+void AErashuAnatomyPreview::ClearModules()
+{
+    for (auto &C : GeneratedComponents)
+        if (C)
+            C->DestroyComponent();
+    GeneratedComponents.Empty();
+    Modules.Empty();
+}
+void AErashuAnatomyPreview::AddPart(USceneComponent *Parent, FVector A, FVector B, float Radius, bool Metal)
+{
+    auto *M = NewObject<UStaticMeshComponent>(this);
+    AddInstanceComponent(M);
+    M->SetupAttachment(Parent);
+    M->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")));
+    M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    M->SetMaterial(0, Metal ? MetalMaterial : BoneMaterial);
+    M->SetRelativeLocation((A + B) * .5f);
+    M->SetRelativeRotation(FRotationMatrix::MakeFromZ(B - A).Rotator());
+    M->SetRelativeScale3D(FVector(Radius / 50.f, Radius / 50.f, (B - A).Size() / 100.f));
+    M->RegisterComponent();
+    GeneratedComponents.Add(M);
+    for (FVector P : {A, B})
+    {
+        auto *J = NewObject<UStaticMeshComponent>(this);
+        AddInstanceComponent(J);
+        J->SetupAttachment(Parent);
+        J->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")));
+        J->SetMaterial(0, MetalMaterial);
+        J->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        J->SetRelativeLocation(P);
+        J->SetRelativeScale3D(FVector((Radius + 1.4f) / 50.f));
+        J->RegisterComponent();
+        GeneratedComponents.Add(J);
+    }
+}
+FVector AErashuAnatomyPreview::GetMountPosition(FName Id) const
+{
+    if (!Definition)
+        return DisplayRoot->GetComponentLocation();
+    auto *M = Definition->Mounts.FindByPredicate([Id](const auto &X) { return X.Id == Id; });
+    if (!M)
+        return DisplayRoot->GetComponentLocation();
+    if (!M->BoneName.IsNone() && Body->GetBoneIndex(M->BoneName) != INDEX_NONE)
+        return Body->GetSocketLocation(M->BoneName) + DisplayRoot->GetComponentQuat().RotateVector(M->BoneOffset);
+    return DisplayRoot->GetComponentTransform().TransformPosition(M->LocalPosition);
+}
+void AErashuAnatomyPreview::SetLoadout(const TMap<FName, FName> &Loadout)
+{
+    ClearModules();
+    if (!Definition)
+        return;
+    for (auto &Pair : Loadout)
+    {
+        auto *Limb = Definition->Limbs.FindByPredicate([&](const auto &L) { return L.Id == Pair.Value; });
+        auto *Mount = Definition->Mounts.FindByPredicate([&](const auto &M) { return M.Id == Pair.Key; });
+        if (!Limb || !Mount)
+            continue;
+        auto *Pivot = NewObject<USceneComponent>(this);
+        AddInstanceComponent(Pivot);
+        Pivot->SetupAttachment(DisplayRoot);
+        Pivot->RegisterComponent();
+        Pivot->SetWorldLocation(GetMountPosition(Pair.Key));
+        Pivot->SetWorldRotation(DisplayRoot->GetComponentQuat() * Mount->Rotation.Quaternion());
+        Modules.Add(Pair.Key, Pivot);
+        GeneratedComponents.Add(Pivot);
+        if (Limb->StaticMesh)
+        {
+            auto *Mesh = NewObject<UStaticMeshComponent>(this);
+            AddInstanceComponent(Mesh);
+            Mesh->SetupAttachment(Pivot);
+            Mesh->SetStaticMesh(Limb->StaticMesh);
+            Mesh->SetRelativeTransform(Limb->RelativeTransform);
+            Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Mesh->RegisterComponent();
+            GeneratedComponents.Add(Mesh);
+        }
+        else if (Limb->SkeletalMesh)
+        {
+            auto *Mesh = NewObject<USkeletalMeshComponent>(this);
+            AddInstanceComponent(Mesh);
+            Mesh->SetupAttachment(Pivot);
+            Mesh->SetSkeletalMesh(Limb->SkeletalMesh);
+            Mesh->SetRelativeTransform(Limb->RelativeTransform);
+            Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Mesh->RegisterComponent();
+            GeneratedComponents.Add(Mesh);
+        }
+        else if (Limb->Kind == "Arm")
+        {
+            float Side = Pair.Key.ToString().EndsWith("L") ? -1.f : 1.f;
+            AddPart(Pivot, FVector(0, 0, 0), FVector(1, Side * 11, -29), 5.2f);
+            AddPart(Pivot, FVector(1, Side * 11, -29), FVector(13, Side * 13, -57), 4.f);
+            for (int32 I = 0; I < 3; ++I)
+                AddPart(Pivot, FVector(13, Side * 13 + (I - 1) * 3, -57), FVector(17, Side * 13 + (I - 1) * 4, -67),
+                        1.1f);
+        }
+        else if (Limb->Kind == "Leg")
+        {
+            AddPart(Pivot, FVector::ZeroVector, FVector(10, 0, -38), 6.5f);
+            AddPart(Pivot, FVector(10, 0, -38), FVector(-3, 0, -78), 4.5f);
+            AddPart(Pivot, FVector(-3, 0, -78), FVector(22, 0, -81), 5.f, true);
+        }
+        else
+        {
+            for (int32 I = -1; I <= 1; ++I)
+                AddPart(Pivot, FVector(0, I * 9, 12), FVector(4, I * 7, -23), 7, true);
+        }
+    }
+    Capture->ClearShowOnlyComponents();
+    Capture->ShowOnlyActorComponents(this);
+    Render();
+}
+void AErashuAnatomyPreview::Orbit(float DeltaYaw, float DeltaPitch)
+{
+    Yaw = FMath::UnwindDegrees(Yaw + DeltaYaw);
+    Pitch = FMath::Clamp(Pitch + DeltaPitch, -20.f, 20.f);
+    DisplayRoot->SetRelativeRotation(FRotator(0, Yaw, 0));
+    FVector Center(0, 0, 100);
+    FVector Position = Center + FVector(Distance, 0, Pitch * 2.f);
+    Capture->SetRelativeLocation(Position);
+    Capture->SetRelativeRotation((Center - Position).Rotation());
+    Render();
+}
+void AErashuAnatomyPreview::Zoom(float Amount)
+{
+    Distance = FMath::Clamp(Distance - Amount * 22.f, 210.f, 520.f);
+    Orbit(0, 0);
+}
+void AErashuAnatomyPreview::ResetView()
+{
+    Yaw = 0;
+    Pitch = 0;
+    Distance = 340;
+    Orbit(0, 0);
+}
+FVector2D AErashuAnatomyPreview::ProjectMount(FName Id, FVector2D Size, bool &Visible) const
+{
+    FVector P = Capture->GetComponentTransform().InverseTransformPosition(GetMountPosition(Id));
+    Visible = P.X > 1;
+    float T = FMath::Tan(FMath::DegreesToRadians(Capture->FOVAngle * .5f));
+    return FVector2D((.5f + P.Y / (2 * FMath::Max(P.X, 1.) * T)) * Size.X,
+                     (.5f - P.Z / (2 * FMath::Max(P.X, 1.) * T)) * Size.Y);
+}
+void AErashuAnatomyPreview::Render()
+{
+    if (Capture && Target && !IsHidden() && !IsActorBeingDestroyed())
+        Capture->CaptureScene();
+}
+void AErashuAnatomyPreview::SetActive(bool Value)
+{
+    SetActorHiddenInGame(!Value);
+    Capture->bCaptureEveryFrame = false;
+    if (Value)
+        Render();
+}
+
+void AErashuAnatomyPreview::SnapshotActor(AActor *Source)
+{
+    if (!Source)
+        return;
+    Body->SetVisibility(false);
+    for (auto &C : SnapshotComponents)
+        if (C)
+            C->DestroyComponent();
+    SnapshotComponents.Empty();
+    TInlineComponentArray<UMeshComponent *> Meshes(Source);
+    for (auto *Original : Meshes)
+    {
+        if (!Original->IsVisible())
+            continue;
+        UMeshComponent *Copy = nullptr;
+        if (auto *Static = Cast<UStaticMeshComponent>(Original))
+        {
+            auto *C = NewObject<UStaticMeshComponent>(this);
+            C->SetStaticMesh(Static->GetStaticMesh());
+            Copy = C;
+        }
+        else if (auto *Skel = Cast<USkeletalMeshComponent>(Original))
+        {
+            auto *C = NewObject<USkeletalMeshComponent>(this);
+            C->SetSkeletalMesh(Skel->GetSkeletalMeshAsset());
+            C->SetLeaderPoseComponent(Skel);
+            Copy = C;
+        }
+        if (!Copy)
+            continue;
+        AddInstanceComponent(Copy);
+        Copy->SetupAttachment(DisplayRoot);
+        auto Transform = Original->GetComponentTransform().GetRelativeTransform(Source->GetActorTransform());
+        Transform.AddToTranslation(FVector(0, 0, 100));
+        Copy->SetRelativeTransform(Transform);
+        for (int32 I = 0; I < Original->GetNumMaterials(); ++I)
+        {
+            auto *Mat = Original->GetMaterial(I);
+            Copy->SetMaterial(I, Mat && Mat->GetPathName().Contains("WorldGridMaterial") ? BoneMaterial.Get() : Mat);
+        }
+        Copy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Copy->RegisterComponent();
+        SnapshotComponents.Add(Copy);
+    }
+    Capture->ClearShowOnlyComponents();
+    Capture->ShowOnlyActorComponents(this);
+    Render();
+}
