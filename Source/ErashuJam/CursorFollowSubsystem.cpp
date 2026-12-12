@@ -113,6 +113,12 @@ void UCursorFollowSubsystem::ApplyMovementInput(float, FVector, FVector)
         return;
     }
 
+    if (Controller->IsInputKeyDown(EKeys::W) || Controller->IsInputKeyDown(EKeys::A)
+        || Controller->IsInputKeyDown(EKeys::S) || Controller->IsInputKeyDown(EKeys::D))
+    {
+        return;
+    }
+
     // Character Movement consumes input on each update, so reuse the last sampled target.
     const FVector Offset = CursorTarget.GetValue() - Character->GetActorLocation();
     constexpr double StopRadius = 35.0;

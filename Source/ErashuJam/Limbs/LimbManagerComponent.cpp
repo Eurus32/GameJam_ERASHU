@@ -214,9 +214,13 @@ TArray<UMeshComponent*> ULimbManagerComponent::GetActiveFormPreviewMeshes() cons
 void ULimbManagerComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTick)
 {
     Super::TickComponent(DeltaTime, TickType, ThisTick);
-    if (bEnableKeyboardMovement)
+    if (bEnableKeyboardMovement || bUseManualLimbCampaign || bUseEncounterLifeForms)
     {
         MoveWithKeyboard();
+    }
+    if (bUseFrogJump)
+    {
+        UpdateFrogJump(DeltaTime);
     }
     if (!TorsoWalkAnimation)
     {
@@ -232,7 +236,7 @@ void ULimbManagerComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
 
     const bool bFormLocomotion = bUseEncounterLifeForms || bUseManualLimbCampaign;
     const float ReferenceSpeed = bFormLocomotion ? FMath::Max(180.f, WalkAnimationSpeed) : WalkAnimationSpeed;
-    const float Rate = bMoving ? FMath::Clamp(Speed / FMath::Max(1.f, ReferenceSpeed), .35f, bFormLocomotion ? 4.f : 2.2f) : 1.f;
+    const float Rate = (bUseFrogJump ? FrogJump.AnimationRate : 1.f) * (bMoving ? FMath::Clamp(Speed / FMath::Max(1.f, ReferenceSpeed), .35f, bFormLocomotion ? 4.f : 2.2f) : 1.f);
     UAnimSequence* BodyMotion = Feet <= 1 && TorsoCrawlAnimation ? TorsoCrawlAnimation.Get() : TorsoWalkAnimation.Get();
     UpdateLimbAnimation(Cast<USkeletalMeshComponent>(PrototypeTorso),
         bMoving ? BodyMotion : PrototypeTorsoAnimation.Get(), Rate, 0.f);
@@ -257,27 +261,59 @@ void ULimbManagerComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
             const double Direction = FMath::Abs(LocalVelocity.Y) > FMath::Abs(LocalVelocity.X) ? LocalVelocity.Y : LocalVelocity.X;
             LimbRate = Direction < 0 ? -Rate : Rate;
         }
-        UpdateLimbAnimation(Mesh, Clip, LimbRate, Phase);
+        const double LandingAge = bUseFrogJump && FrogLandingTime >= 0.
+            ? GetWorld()->GetTimeSeconds() - FrogLandingTime : 1.;
+        const bool bWindup = !FrogJumpDirection.IsNearlyZero();
+        if (bUseFrogJump && IsFrogHindLeg(Data) && Data.MovingAnimation
+            && (bWindup || bFrogAirborne || LandingAge < .14))
+        {
+            Clip = Data.MovingAnimation;
+            UpdateLimbAnimation(Mesh, Clip, 0.f, 0.f);
+            if (Mesh)
+            {
+                if (UAnimSingleNodeInstance* Instance = Mesh->GetSingleNodeInstance())
+                {
+                    const float PhasePosition = bWindup ? .65f : bFrogAirborne ? .15f
+                        : FMath::Lerp(.65f, 0.f, static_cast<float>(LandingAge / .14));
+                    Instance->SetPosition(Clip->GetPlayLength() * PhasePosition, false);
+                }
+            }
+        }
+        else
+        {
+            UpdateLimbAnimation(Mesh, Clip, LimbRate, Phase);
+        }
         if (IsValid(Mesh) && !Data.AttachmentBone.IsNone() && Mesh->DoesSocketExist(Data.AttachmentBone))
         {
             const FTransform Anchor = Mesh->GetSocketTransform(Data.AttachmentBone, RTS_Component);
-            Mesh->SetRelativeTransform(Anchor.Inverse() * Data.AttachmentTransform);
+            Mesh->SetRelativeTransform(Anchor.Inverse() * ResolveSlotAlignment(Data, Slot));
         }
     }
+}
+
+FTransform ULimbManagerComponent::ResolveSlotAlignment(const FLimbData& Data, const ULimbSlotComponent* Slot)
+{
+    if (Slot)
+    {
+        if (const FTransform* Alignment = Slot->LimbAlignmentById.Find(Data.Id))
+        {
+            return *Alignment;
+        }
+    }
+    return Data.AttachmentTransform;
 }
 
 void ULimbManagerComponent::MoveWithKeyboard()
 {
     APlayerController* Controller = GetLocalController();
     APawn* Pawn = Cast<APawn>(GetOwner());
-    if (!Controller || !Pawn || bUpgradeOpen)
+    if (!Controller || !Pawn || bUpgradeOpen || !FrogJumpDirection.IsNearlyZero())
     {
         bKeyboardMoving = false;
         return;
     }
-    const int32 Forward = Controller->IsInputKeyDown(EKeys::W) - Controller->IsInputKeyDown(EKeys::S);
-    const int32 Right = Controller->IsInputKeyDown(EKeys::D) - Controller->IsInputKeyDown(EKeys::A);
-    if (!Forward && !Right)
+    const FVector Direction = GetKeyboardDirection(*Controller);
+    if (Direction.IsNearlyZero())
     {
         bKeyboardMoving = false;
         return;
@@ -287,12 +323,10 @@ void ULimbManagerComponent::MoveWithKeyboard()
         Controller->StopMovement();
         bKeyboardMoving = true;
     }
-    FVector ViewLocation;
-    FRotator ViewRotation;
-    Controller->GetPlayerViewPoint(ViewLocation, ViewRotation);
-    const FRotationMatrix CameraYaw(FRotator(0.f, ViewRotation.Yaw, 0.f));
-    const FVector Direction = Forward * CameraYaw.GetUnitAxis(EAxis::X) + Right * CameraYaw.GetUnitAxis(EAxis::Y);
-    Pawn->SetActorRotation(Direction.Rotation());
+    if ((!bUseManualLimbCampaign && !bUseEncounterLifeForms) || !Pawn->IsA<ACharacter>())
+    {
+        Pawn->SetActorRotation(Direction.Rotation());
+    }
     Pawn->AddMovementInput(Direction.GetSafeNormal());
 }
 
@@ -651,6 +685,7 @@ TArray<TObjectPtr<ULimbSlotComponent>> ULimbManagerComponent::RegisterPrototypeS
         ULimbSlotComponent* Slot = NewObject<ULimbSlotComponent>(GetOwner());
         Slot->SlotId = Definition.Id;
         Slot->SlotType = Definition.Type;
+        Slot->LimbAlignmentById = Definition.LimbAlignmentById;
         if (RegisterSlot(Slot))
         {
             Slot->SetupAttachment(Parent, Definition.SocketName);
@@ -959,7 +994,7 @@ UMeshComponent* ULimbManagerComponent::CreateVisual(const FLimbData& Data, UScen
     Visual->SetCanEverAffectNavigation(false);
     Visual->SetCastShadow(!bPreview);
     Visual->SetupAttachment(Parent);
-    FTransform Attachment = Data.AttachmentTransform;
+    FTransform Attachment = ResolveSlotAlignment(Data, Cast<ULimbSlotComponent>(Parent));
     if (IsValid(Data.SkeletalMesh) && !Data.AttachmentBone.IsNone())
     {
         const FReferenceSkeleton& Reference = Data.SkeletalMesh->GetRefSkeleton();
@@ -1098,7 +1133,14 @@ void ULimbManagerComponent::CampaignJump()
 {
     if (ACharacter* Character = Cast<ACharacter>(GetOwner()); Character && (bUseManualLimbCampaign || bUseEncounterLifeForms) && Character->GetCharacterMovement()->JumpZVelocity > 0.f)
     {
-        Character->Jump();
+        if (bUseFrogJump)
+        {
+            StartFrogJump(*Character);
+        }
+        else
+        {
+            Character->Jump();
+        }
     }
 }
 
@@ -1219,6 +1261,10 @@ void ULimbManagerComponent::RecalculateCharacterStats()
         }
         if (UCharacterMovementComponent* Movement = Character->GetCharacterMovement())
         {
+            if (bUseFrogJump)
+            {
+                UpdateFrogJumpProfile(*Character);
+            }
             const float BaseSpeed = Movement->MaxWalkSpeed - AppliedSpeedBonus;
             const float RequestedBonus = bApplyCharacterMovementSpeed ? CurrentModifiers.MovementSpeed : 0.f;
             Movement->MaxWalkSpeed = FMath::Max(0.f, BaseSpeed + RequestedBonus);

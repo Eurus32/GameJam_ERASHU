@@ -41,6 +41,7 @@ struct ERASHUJAM_API FLimbSlotData
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb") ELimbSlotType Type = ELimbSlotType::Universal;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb") FName SocketName;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb") FTransform RelativeTransform;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb") TMap<FName, FTransform> LimbAlignmentById;
 };
 
 USTRUCT(BlueprintType)
@@ -58,6 +59,7 @@ struct ERASHUJAM_API FLimbData
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb|Animation") TObjectPtr<UAnimSequence> MountedAnimation;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb|Animation") TObjectPtr<UAnimSequence> MovingAnimation;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb") FName AttachmentBone;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb|Movement") bool bFrogHindLeg = false;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb") TObjectPtr<UTexture2D> Icon;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb") FLimbStats Modifiers;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb") ELimbRarity Rarity = ELimbRarity::Common;
