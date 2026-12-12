@@ -6,6 +6,7 @@
 #include "AITypes.h"
 #include "EnemyEncounterSubsystem.h"
 #include "PondSpawnDirector.h"
+#include "PondCombatFeedbackWidget.h"
 #include "PondEnemy.h"
 #include "GameFramework/Controller.h"
 #include "Components/CapsuleComponent.h"
@@ -138,6 +139,11 @@ void AEnemyEncounter::EndPlay(const EEndPlayReason::Type Reason)
         DefeatWidget->RemoveFromParent();
         DefeatWidget = nullptr;
     }
+    if (CombatFeedback)
+    {
+        CombatFeedback->RemoveFromParent();
+        CombatFeedback = nullptr;
+    }
     Super::EndPlay(Reason);
 }
 
@@ -173,6 +179,7 @@ bool AEnemyEncounter::ConnectPlayer()
         return false;
     }
     Link->OnDied.AddUObject(this, &ThisClass::HandlePlayerDeath);
+    Link->OnDamageApplied.AddUObject(this, &ThisClass::HandleDamageApplied);
     Player = Target;
     if (ULimbManagerComponent* Previous = PlayerLimbs.Get())
     {
@@ -251,6 +258,7 @@ bool AEnemyEncounter::RegisterEnemy(ACharacter* Enemy, const FEncounterEnemyVari
         Controller->StopMovement();
     }
     Link->OnDied.AddUObject(this, &ThisClass::HandleEnemyDeath, Enemy);
+    Link->OnDamageApplied.AddUObject(this, &ThisClass::HandleDamageApplied);
     Enemy->OnEndPlay.AddUniqueDynamic(this, &ThisClass::HandleEnemyEndPlay);
     FEnemyState& State = Enemies.Add(Key);
     State.Character = Enemy;
@@ -512,6 +520,32 @@ bool AEnemyEncounter::RemoveEnemy(const AActor* Enemy)
     }
     SpawnDirector->Release(State.ThreatId);
     return true;
+}
+
+void AEnemyEncounter::HandleDamageApplied(AActor* Target, AController* DamageInstigator, float Damage)
+{
+    const ACharacter* Character = Player.Get();
+    APlayerController* PC = GetWorld()->GetFirstPlayerController();
+    if (!Target || !Character || !PC || !PC->IsLocalController() || PC->GetPawn() != Character)
+    {
+        return;
+    }
+
+    const bool bPlayerHit = Target == Character;
+    if (!bPlayerHit && DamageInstigator != PC)
+    {
+        return;
+    }
+    if (!CombatFeedback)
+    {
+        CombatFeedback = CreateWidget<UPondCombatFeedbackWidget>(PC);
+        if (!CombatFeedback || !CombatFeedback->AddToPlayerScreen(45))
+        {
+            CombatFeedback = nullptr;
+            return;
+        }
+    }
+    CombatFeedback->ShowDamage(*Target, Damage, bPlayerHit);
 }
 
 void AEnemyEncounter::HandleEnemyEndPlay(AActor* Enemy, EEndPlayReason::Type)

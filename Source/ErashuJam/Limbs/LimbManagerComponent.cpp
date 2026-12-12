@@ -230,7 +230,9 @@ void ULimbManagerComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
         Feet += Entry.Value.Data.Type == ELimbType::Arm || Entry.Value.Data.Type == ELimbType::Leg;
     }
 
-    const float Rate = bMoving ? FMath::Clamp(Speed / FMath::Max(1.f, WalkAnimationSpeed), .35f, 2.2f) : 1.f;
+    const bool bFormLocomotion = bUseEncounterLifeForms || bUseManualLimbCampaign;
+    const float ReferenceSpeed = bFormLocomotion ? FMath::Max(180.f, WalkAnimationSpeed) : WalkAnimationSpeed;
+    const float Rate = bMoving ? FMath::Clamp(Speed / FMath::Max(1.f, ReferenceSpeed), .35f, bFormLocomotion ? 4.f : 2.2f) : 1.f;
     UAnimSequence* BodyMotion = Feet <= 1 && TorsoCrawlAnimation ? TorsoCrawlAnimation.Get() : TorsoWalkAnimation.Get();
     UpdateLimbAnimation(Cast<USkeletalMeshComponent>(PrototypeTorso),
         bMoving ? BodyMotion : PrototypeTorsoAnimation.Get(), Rate, 0.f);
@@ -522,11 +524,22 @@ void ULimbManagerComponent::SetInputController(APlayerController* Controller)
                 LimbInput->BindKey(EKeys::L, IE_Pressed, this, &ThisClass::TriggerPrototypeUpgrade).bConsumeInput = false;
             }
 #endif
+            for (const FKey Key : {EKeys::LeftShift, EKeys::RightShift})
+            {
+                FInputKeyBinding SprintDown(FInputChord(Key), IE_Pressed);
+                SprintDown.bConsumeInput = false;
+                SprintDown.KeyDelegate.GetDelegateForManualSet().BindUObject(this, &ThisClass::SetFormSprinting, true);
+                LimbInput->KeyBindings.Add(MoveTemp(SprintDown));
+                FInputKeyBinding SprintUp(FInputChord(Key), IE_Released);
+                SprintUp.bConsumeInput = false;
+                SprintUp.KeyDelegate.GetDelegateForManualSet().BindUObject(this, &ThisClass::SetFormSprinting, false);
+                LimbInput->KeyBindings.Add(MoveTemp(SprintUp));
+            }
+            LimbInput->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ThisClass::CampaignJump).bConsumeInput = false;
+            LimbInput->BindKey(EKeys::SpaceBar, IE_Released, this, &ThisClass::StopCampaignJump).bConsumeInput = false;
             if (bUseManualLimbCampaign)
             {
                 LimbInput->BindKey(EKeys::L, IE_Pressed, this, &ThisClass::TriggerPrototypeUpgrade);
-                LimbInput->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ThisClass::CampaignJump).bConsumeInput = false;
-                LimbInput->BindKey(EKeys::SpaceBar, IE_Released, this, &ThisClass::StopCampaignJump).bConsumeInput = false;
             }
             if (bEnablePrototypePickup || bUseManualLimbCampaign)
             {
@@ -732,6 +745,7 @@ bool ULimbManagerComponent::OpenUpgrade(TArray<FLimbData> NewOptions)
     }
 
     bOwnsPause = !bAlreadyPaused;
+    SetFormSprinting(false);
     bUpgradeOpen = true;
     UpgradeController = Controller;
     bHadMouseCursor = Controller->bShowMouseCursor;
@@ -1082,7 +1096,7 @@ void ULimbManagerComponent::ReturnPrototypeSlot(int32 Index)
 
 void ULimbManagerComponent::CampaignJump()
 {
-    if (ACharacter* Character = Cast<ACharacter>(GetOwner()); Character && Character->GetCharacterMovement()->JumpZVelocity > 0.f)
+    if (ACharacter* Character = Cast<ACharacter>(GetOwner()); Character && (bUseManualLimbCampaign || bUseEncounterLifeForms) && Character->GetCharacterMovement()->JumpZVelocity > 0.f)
     {
         Character->Jump();
     }
@@ -1090,7 +1104,7 @@ void ULimbManagerComponent::CampaignJump()
 
 void ULimbManagerComponent::StopCampaignJump()
 {
-    if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
+    if (ACharacter* Character = Cast<ACharacter>(GetOwner()); Character && (bUseManualLimbCampaign || bUseEncounterLifeForms))
     {
         Character->StopJumping();
     }
@@ -1195,7 +1209,11 @@ void ULimbManagerComponent::RecalculateCharacterStats()
     }
     if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
     {
-        if (!bUseManualLimbCampaign && !bUseEncounterLifeForms)
+        if (bUseManualLimbCampaign || bUseEncounterLifeForms)
+        {
+            UpdateFormClearance(*Character);
+        }
+        else
         {
             UpdateLegClearance(*Character);
         }

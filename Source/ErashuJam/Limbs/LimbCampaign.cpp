@@ -94,8 +94,10 @@ constexpr float PickupDistance = 175.f;
 constexpr int32 CampaignSlotCount = 5;
 constexpr double EncounterBodyScale = 1.35;
 constexpr double EncounterGroundClearance = 6.0;
+constexpr float FormWalkSpeed = 650.f;
+constexpr float FormSprintSpeed = 1000.f;
 
-void FitEncounterBody(ACharacter& Character, UMeshComponent& Body, float BaseRadius)
+void FitEncounterBody(ACharacter& Character, UMeshComponent& Body)
 {
     UCapsuleComponent* Capsule = Character.GetCapsuleComponent();
     const FBoxSphereBounds Bounds = Body.CalcBounds(Body.GetRelativeTransform());
@@ -103,10 +105,14 @@ void FitEncounterBody(ACharacter& Character, UMeshComponent& Body, float BaseRad
     const double CapsuleBottom = -Capsule->GetUnscaledCapsuleHalfHeight();
     Body.AddRelativeLocation(FVector(0.0, 0.0, CapsuleBottom + EncounterGroundClearance - BodyBottom));
 
+}
+
+void ApplyFormRadius(ACharacter& Character, float BaseRadius, float TargetWidth)
+{
+    UCapsuleComponent* Capsule = Character.GetCapsuleComponent();
     const float CurrentRadius = Capsule->GetUnscaledCapsuleRadius();
-    const double BodyRadius = FMath::Min(Bounds.BoxExtent.X, Bounds.BoxExtent.Y);
     const float RadiusLimit = FMath::Min(BaseRadius * 1.25f, Capsule->GetUnscaledCapsuleHalfHeight());
-    const float TargetRadius = FMath::Clamp(static_cast<float>(BodyRadius), BaseRadius, RadiusLimit);
+    const float TargetRadius = FMath::Clamp(TargetWidth, BaseRadius, RadiusLimit);
     if (FMath::IsNearlyEqual(TargetRadius, CurrentRadius))
     {
         return;
@@ -271,14 +277,20 @@ bool ULimbManagerComponent::CollectCampaignPickup()
     RefreshNearbyAuthoredPickup();
     AActor* NearestDrop = nullptr;
     ALimbPickup* Authored = NearbyAuthoredPickup.Get();
-    float BestDistance = Authored
-        ? FVector::DistSquared(Authored->GetActorLocation(), GetOwner()->GetActorLocation())
-        : FMath::Square(PickupDistance);
+    const FVector Origin = GetOwner()->GetActorLocation();
+    const ACharacter* Character = Cast<ACharacter>(GetOwner());
+    const double HalfHeight = Character ? Character->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 0.;
+    const auto DistanceToPlayer = [Origin, HalfHeight](const FVector& Location)
+    {
+        const FVector Offset = Location - Origin;
+        return Offset.SizeSquared2D() + FMath::Square(FMath::Max(0., FMath::Abs(Offset.Z) - HalfHeight));
+    };
+    double BestDistance = Authored ? DistanceToPlayer(Authored->GetActorLocation()) : FMath::Square(PickupDistance);
     for (const auto& Entry : DroppedLimbs)
     {
         if (IsValid(Entry.Key))
         {
-            const float Distance = FVector::DistSquared(Entry.Key->GetActorLocation(), GetOwner()->GetActorLocation());
+            const double Distance = DistanceToPlayer(Entry.Key->GetActorLocation());
             if (Distance < BestDistance)
             {
                 BestDistance = Distance;
@@ -518,18 +530,28 @@ bool ULimbManagerComponent::ApplyCampaignForm(const ULimbFormData& Form)
     {
         Slot.Type = ELimbSlotType::Universal;
     }
+    FormGroundAdjustment = 0.;
     SetupPrototypeTorso(PrototypeTorsoMesh);
-    if (ACharacter* Character = Cast<ACharacter>(GetOwner()); bUseEncounterLifeForms && Character && PrototypeTorso)
+    if (ACharacter* Character = Cast<ACharacter>(GetOwner()); Character && PrototypeTorso)
     {
-        FitEncounterBody(*Character, *PrototypeTorso, EncounterBaseCapsuleRadius);
+        FitEncounterBody(*Character, *PrototypeTorso);
     }
     PrototypeSlots = RegisterPrototypeSlots(PrototypeTorso);
     if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
     {
         auto* Movement = Character->GetCharacterMovement();
-        Movement->MaxWalkSpeed = Form.WalkSpeed * CampaignScale;
+        if (FormBaseCapsuleRadius <= 0.f)
+        {
+            FormBaseCapsuleRadius = EncounterBaseCapsuleRadius > 0.f
+                ? EncounterBaseCapsuleRadius : Character->GetCapsuleComponent()->GetUnscaledCapsuleRadius();
+        }
+        Movement->MaxAcceleration = 3000.f;
+        Movement->BrakingDecelerationWalking = 2500.f;
+        Movement->RotationRate.Yaw = 720.f;
+        Movement->MaxWalkSpeed = (bFormSprinting ? FormSprintSpeed : FormWalkSpeed) * CampaignScale;
         Movement->JumpZVelocity = Form.JumpSpeed * CampaignScale;
         AppliedSpeedBonus = 0.f;
+        UpdateFormClearance(*Character);
     }
     SetComponentTickEnabled(bEnableKeyboardMovement || (TorsoWalkAnimation && Form.SkeletalBody));
     if (!bUseEncounterLifeForms)
@@ -537,6 +559,56 @@ bool ULimbManagerComponent::ApplyCampaignForm(const ULimbFormData& Form)
         RecalculateCharacterStats();
     }
     return true;
+}
+
+void ULimbManagerComponent::UpdateFormClearance(ACharacter& Character)
+{
+    if (!IsValid(PrototypeTorso) || FormBaseCapsuleRadius <= 0.f)
+    {
+        return;
+    }
+    const FTransform InverseOwner = Character.GetActorTransform().Inverse();
+    const FBoxSphereBounds Body = PrototypeTorso->CalcBounds(
+        PrototypeTorso->GetComponentTransform() * InverseOwner);
+    FBox Bounds = Body.GetBox();
+    for (const auto& Entry : AttachedLimbs)
+    {
+        if (const UMeshComponent* Mesh = Entry.Value.Mesh.Get(); IsValid(Mesh))
+        {
+            Bounds += Mesh->CalcBounds(Mesh->GetComponentTransform() * InverseOwner).GetBox();
+        }
+    }
+    const double CapsuleBottom = -Character.GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight();
+    const double ReferenceBottom = Bounds.Min.Z - FormGroundAdjustment;
+    const double Adjustment = FMath::Clamp(CapsuleBottom + 2. - ReferenceBottom, 0., 18.);
+    PrototypeTorso->AddRelativeLocation(FVector(0, 0, Adjustment - FormGroundAdjustment));
+    FormGroundAdjustment = Adjustment;
+    const FVector Extent = Bounds.GetExtent();
+    ApplyFormRadius(Character, FormBaseCapsuleRadius, static_cast<float>(FMath::Min(Extent.X, Extent.Y)));
+    const double DesiredCameraScale = FMath::Clamp(Extent.GetMax() / 80., 1., 1.55);
+    if (!FMath::IsNearlyEqual(DesiredCameraScale, FormCameraScale))
+    {
+        TInlineComponentArray<USpringArmComponent*> CameraArms(&Character);
+        for (USpringArmComponent* Arm : CameraArms)
+        {
+            Arm->TargetArmLength *= DesiredCameraScale / FormCameraScale;
+        }
+        FormCameraScale = DesiredCameraScale;
+    }
+}
+
+void ULimbManagerComponent::SetFormSprinting(bool bSprint)
+{
+    if ((!bUseEncounterLifeForms && !bUseManualLimbCampaign) || (bSprint && bUpgradeOpen))
+    {
+        return;
+    }
+    bFormSprinting = bSprint;
+    if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
+    {
+        Character->GetCharacterMovement()->MaxWalkSpeed =
+            (bSprint ? FormSprintSpeed : FormWalkSpeed) * CampaignScale + AppliedSpeedBonus;
+    }
 }
 
 void ULimbManagerComponent::CheckCampaignGrowth()

@@ -118,7 +118,19 @@ void UEnemyHealthLink::HandleDamage(AActor*, float Damage, const UDamageType*, A
         LastDamageInstigator = Instigator;
         FStructOnScope Params(Function);
         Parameter->SetFloatingPointPropertyValue(Parameter->ContainerPtrToValuePtr<void>(Params.GetStructMemory()), Damage);
+
+        const FNumericProperty* Current = FindFProperty<FNumericProperty>(Health->GetClass(), TEXT("CurrentHealth"));
+        const void* HealthValue = Current && Current->IsFloatingPoint()
+            ? Current->ContainerPtrToValuePtr<void>(Health) : nullptr;
+        const double Before = HealthValue ? Current->GetFloatingPointPropertyValue(HealthValue) : 0.;
         Health->ProcessEvent(Function, Params.GetStructMemory());
+        const float Applied = HealthValue
+            ? static_cast<float>(Before - FMath::Max(0., Current->GetFloatingPointPropertyValue(HealthValue)))
+            : Damage;
+        if (FMath::IsFinite(Applied) && Applied > 0.f)
+        {
+            OnDamageApplied.Broadcast(GetOwner(), Instigator, Applied);
+        }
     }
 }
 
