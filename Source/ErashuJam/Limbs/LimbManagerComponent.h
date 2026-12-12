@@ -208,6 +208,12 @@ private:
     bool bNearDroppedCampaignLimb = false;
     bool bUseEncounterLifeForms = false;
     float EncounterBaseCapsuleRadius = 0.f;
+    float FormBaseCapsuleRadius = 0.f;
+    double FormCameraScale = 1.;
+    double FormGroundAdjustment = 0.;
+    bool bFormSprinting = false;
+    void UpdateFormClearance(ACharacter& Character);
+    void SetFormSprinting(bool bSprint);
     TSharedPtr<struct FStreamableHandle> NextEncounterFormLoad;
     FTimerHandle GrowthTimer;
     float CampaignScale = 1.f;
