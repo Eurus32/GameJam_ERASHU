@@ -23,6 +23,8 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Widgets/Notifications/SProgressBar.h"
+#include "Widgets/SBoxPanel.h"
 
 namespace
 {
@@ -153,7 +155,7 @@ void ULimbManagerComponent::BeginPlay()
     }
     for (const auto& Entry : StartingLimbs)
     {
-        if (IsValid(Entry.Value))
+        if (!bUseManualLimbCampaign && IsValid(Entry.Value))
         {
             MountLimb(Entry.Value->Data, Entry.Key, nullptr);
         }
@@ -162,8 +164,12 @@ void ULimbManagerComponent::BeginPlay()
     {
         RecalculateCharacterStats();
     }
+    if (bUseManualLimbCampaign)
+    {
+        BeginManualLimbCampaign();
+    }
     SetComponentTickEnabled(bEnableKeyboardMovement || (TorsoWalkAnimation && Cast<USkeletalMeshComponent>(PrototypeTorso)));
-    for (int32 Index = 0; Index < StartingPickups.Num(); ++Index)
+    for (int32 Index = 0; !bUseManualLimbCampaign && Index < StartingPickups.Num(); ++Index)
     {
         const ULimbDataAsset* Asset = StartingPickups[Index];
         if (!IsValid(Asset) || !IsValid(Asset->Data.SkeletalMesh))
@@ -185,6 +191,23 @@ void ULimbManagerComponent::BeginPlay()
             SetLimbCountPlayer(Controller->GetLocalPlayer());
         }
     }
+}
+
+TArray<UMeshComponent*> ULimbManagerComponent::GetActiveFormPreviewMeshes() const
+{
+    TArray<UMeshComponent*> Meshes;
+    if (IsValid(PrototypeTorso))
+    {
+        Meshes.Add(PrototypeTorso);
+        for (const auto& Entry : AttachedLimbs)
+        {
+            if (IsValid(Entry.Value.Mesh))
+            {
+                Meshes.Add(Entry.Value.Mesh);
+            }
+        }
+    }
+    return Meshes;
 }
 
 void ULimbManagerComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTick)
@@ -210,15 +233,28 @@ void ULimbManagerComponent::TickComponent(float DeltaTime, ELevelTick TickType, 
     UAnimSequence* BodyMotion = Feet <= 1 && TorsoCrawlAnimation ? TorsoCrawlAnimation.Get() : TorsoWalkAnimation.Get();
     UpdateLimbAnimation(Cast<USkeletalMeshComponent>(PrototypeTorso),
         bMoving ? BodyMotion : PrototypeTorsoAnimation.Get(), Rate, 0.f);
+    const bool bCrab = ActiveLifeForm == ELimbLifeForm::ShoreCrab;
+    const TArray<ULimbSlotComponent*> AnimSlots = bCrab ? GetSlots() : TArray<ULimbSlotComponent*>();
     for (const auto& Entry : AttachedLimbs)
     {
         const FLimbData& Data = Entry.Value.Data;
         const bool bHead = Data.Type == ELimbType::Head;
-        const float Phase = bHead || Feet != 4
-            ? static_cast<float>(GetTypeHash(Entry.Key) % 16) / 16.f : 0.f;
+        ULimbSlotComponent* Slot = Slots.FindRef(Entry.Key);
+        const int32 SlotIndex = bCrab ? FMath::Max(0, AnimSlots.IndexOfByKey(Slot)) : 0;
+        const bool bLeft = Slot && GetOwner()->GetActorTransform().InverseTransformPosition(Slot->GetComponentLocation()).Y < 0.f;
+        const float Phase = bCrab
+            ? (Data.Type == ELimbType::Leg && bMoving ? (bLeft ? .5f : 0.f) : SlotIndex * .2f)
+            : (bHead || Feet != 4 ? static_cast<float>(GetTypeHash(Entry.Key) % 16) / 16.f : 0.f);
         UAnimSequence* Clip = bMoving && Data.MovingAnimation ? Data.MovingAnimation.Get() : Data.MountedAnimation.Get();
         USkeletalMeshComponent* Mesh = Cast<USkeletalMeshComponent>(Entry.Value.Mesh);
-        UpdateLimbAnimation(Mesh, Clip, Rate, Phase);
+        float LimbRate = Rate;
+        if (bCrab && bMoving && Data.Type == ELimbType::Leg)
+        {
+            const FVector LocalVelocity = GetOwner()->GetActorTransform().InverseTransformVectorNoScale(GetOwner()->GetVelocity());
+            const double Direction = FMath::Abs(LocalVelocity.Y) > FMath::Abs(LocalVelocity.X) ? LocalVelocity.Y : LocalVelocity.X;
+            LimbRate = Direction < 0 ? -Rate : Rate;
+        }
+        UpdateLimbAnimation(Mesh, Clip, LimbRate, Phase);
         if (IsValid(Mesh) && !Data.AttachmentBone.IsNone() && Mesh->DoesSocketExist(Data.AttachmentBone))
         {
             const FTransform Anchor = Mesh->GetSocketTransform(Data.AttachmentBone, RTS_Component);
@@ -259,6 +295,8 @@ void ULimbManagerComponent::MoveWithKeyboard()
 
 void ULimbManagerComponent::EndPlay(const EEndPlayReason::Type Reason)
 {
+    GetWorld()->GetTimerManager().ClearTimer(PickupRefreshTimer);
+    GetWorld()->GetTimerManager().ClearTimer(GrowthTimer);
     FinishUpgrade(false, NAME_None, false);
     for (const auto& Entry : DroppedLimbs)
     {
@@ -324,7 +362,7 @@ void ULimbManagerComponent::SetupPrototypeTorso(UStaticMesh* Mesh)
     RootVisual.StaticMesh = Mesh;
     RootVisual.SkeletalMesh = PrototypeSkeletalTorso;
     RootVisual.AttachmentTransform = PrototypeTorsoTransform;
-    if (bEnableKeyboardMovement && IsValid(PrototypeSkeletalTorso))
+    if ((bEnableKeyboardMovement || bUseEncounterLifeForms) && IsValid(PrototypeSkeletalTorso))
     {
         const FReferenceSkeleton& Skeleton = PrototypeSkeletalTorso->GetRefSkeleton();
         const int32 Head = Skeleton.FindBoneIndex(TEXT("head"));
@@ -399,7 +437,7 @@ void ULimbManagerComponent::SetLimbCountPlayer(ULocalPlayer* Player)
     }
     LimbCountWidget.Reset();
     LimbCountPlayer.Reset();
-    if (!bEnablePrototypePickup || !IsValid(Player) || !Player->ViewportClient)
+    if ((!bEnablePrototypePickup && !bUseManualLimbCampaign) || !IsValid(Player) || !Player->ViewportClient)
     {
         return;
     }
@@ -410,6 +448,9 @@ void ULimbManagerComponent::SetLimbCountPlayer(ULocalPlayer* Player)
         [
             SNew(SBorder).Padding(FMargin(12.f, 7.f))
             [
+                SNew(SVerticalBox)
+                + SVerticalBox::Slot().AutoHeight()
+                [
                 SNew(STextBlock).Text_Lambda([WeakManager]
                 {
                     const ULimbManagerComponent* Manager = WeakManager.Get();
@@ -417,10 +458,24 @@ void ULimbManagerComponent::SetLimbCountPlayer(ULocalPlayer* Player)
                     {
                         return FText::GetEmpty();
                     }
+                    if (Manager->bUseManualLimbCampaign)
+                    {
+                        return Manager->GetCampaignHUDText();
+                    }
                     return FText::Format(NSLOCTEXT("LimbHUD", "Counts", "Kol {0}   Bacak {1}   Kafa {2}   Kuyruk {3}"),
                         Manager->CountMountedType(ELimbType::Arm), Manager->CountMountedType(ELimbType::Leg),
                         Manager->CountMountedType(ELimbType::Head), Manager->CountMountedType(ELimbType::Tail));
                 })
+                ]
+                + SVerticalBox::Slot().AutoHeight()
+                [
+                    SNew(SProgressBar).Visibility(bUseManualLimbCampaign ? EVisibility::HitTestInvisible : EVisibility::Collapsed)
+                    .Percent_Lambda([WeakManager]() -> TOptional<float>
+                    {
+                        const ULimbManagerComponent* Manager = WeakManager.Get();
+                        return Manager ? Manager->GetStageProgress(Manager->ActiveLifeForm).Progress : 0.f;
+                    })
+                ]
             ]
         ];
     Player->ViewportClient->AddViewportWidgetForPlayer(Player, LimbCountWidget.ToSharedRef(), 5);
@@ -440,7 +495,7 @@ void ULimbManagerComponent::SetInputController(APlayerController* Controller)
     InputController.Reset();
     if (Controller)
     {
-        if (!bEnablePrototypePickup && !CollectionWidget && Controller->GetLocalPlayer() && Controller->GetLocalPlayer()->ViewportClient)
+        if (!bEnablePrototypePickup && !bUseManualLimbCampaign && !CollectionWidget && Controller->GetLocalPlayer() && Controller->GetLocalPlayer()->ViewportClient)
         {
             CollectionWidget = CreateWidget<ULimbCollectionWidget>(Controller);
             if (CollectionWidget && CollectionWidget->AddToPlayerScreen(60))
@@ -452,17 +507,23 @@ void ULimbManagerComponent::SetInputController(APlayerController* Controller)
         {
             LimbInput = NewObject<UInputComponent>(GetOwner());
             LimbInput->RegisterComponent();
-            if (bBindWingAbility)
+            if (bBindWingAbility && !bUseManualLimbCampaign)
             {
                 LimbInput->BindKey(EKeys::Q, IE_Pressed, this, &ThisClass::TriggerWingAbility).bConsumeInput = false;
             }
 #if !UE_BUILD_SHIPPING
-            if (bEnablePrototypeInput)
+            if (bEnablePrototypeInput && !bUseManualLimbCampaign)
             {
                 LimbInput->BindKey(EKeys::L, IE_Pressed, this, &ThisClass::TriggerPrototypeUpgrade).bConsumeInput = false;
             }
 #endif
-            if (bEnablePrototypePickup)
+            if (bUseManualLimbCampaign)
+            {
+                LimbInput->BindKey(EKeys::L, IE_Pressed, this, &ThisClass::TriggerPrototypeUpgrade);
+                LimbInput->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ThisClass::CampaignJump).bConsumeInput = false;
+                LimbInput->BindKey(EKeys::SpaceBar, IE_Released, this, &ThisClass::StopCampaignJump).bConsumeInput = false;
+            }
+            if (bEnablePrototypePickup || bUseManualLimbCampaign)
             {
                 const FKey Keys[] = {EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five};
                 for (int32 Index = 0; Index < UE_ARRAY_COUNT(Keys); ++Index)
@@ -470,6 +531,12 @@ void ULimbManagerComponent::SetInputController(APlayerController* Controller)
                     FInputKeyBinding Binding(FInputChord(Keys[Index]), IE_Pressed);
                     Binding.KeyDelegate.GetDelegateForManualSet().BindUObject(this, &ThisClass::DropPrototypeSlot, Index);
                     LimbInput->KeyBindings.Add(MoveTemp(Binding));
+                    if (bUseManualLimbCampaign)
+                    {
+                        FInputKeyBinding ReturnBinding(FInputChord(Keys[Index], true, false, false, false), IE_Pressed);
+                        ReturnBinding.KeyDelegate.GetDelegateForManualSet().BindUObject(this, &ThisClass::ReturnPrototypeSlot, Index);
+                        LimbInput->KeyBindings.Add(MoveTemp(ReturnBinding));
+                    }
                 }
                 LimbInput->BindKey(EKeys::E, IE_Pressed, this, &ThisClass::TriggerPrototypePickup);
             }
@@ -594,7 +661,8 @@ bool ULimbManagerComponent::CanAttachLimb(const FLimbData& Data, FName SlotId) c
 bool ULimbManagerComponent::IsCompatible(const FLimbData& Data, FName SlotId) const
 {
     const TObjectPtr<ULimbSlotComponent>* Entry = Slots.Find(SlotId);
-    return Entry && IsValid(*Entry) && (*Entry)->IsRegistered()
+    return (!bUseManualLimbCampaign || CampaignInventory.Contains(Data.RunInstanceId))
+        && Entry && IsValid(*Entry) && (*Entry)->IsRegistered()
         && Data.Type != ELimbType::Torso && !Data.Id.IsNone()
         && (IsValid(Data.StaticMesh) || IsValid(Data.SkeletalMesh))
         && ((*Entry)->SlotType == ELimbSlotType::Universal || Data.CompatibleSlotTypes.IsEmpty()
@@ -604,7 +672,7 @@ bool ULimbManagerComponent::IsCompatible(const FLimbData& Data, FName SlotId) co
 bool ULimbManagerComponent::CanPlaceUpgradeAt(const FLimbData& Data, FName SlotId) const
 {
     return CanAttachLimb(Data, SlotId)
-        || (bEnablePrototypePickup && IsSlotOccupied(SlotId) && IsCompatible(Data, SlotId));
+        || ((bEnablePrototypePickup || bUseManualLimbCampaign) && IsSlotOccupied(SlotId) && IsCompatible(Data, SlotId));
 }
 
 TArray<ULimbSlotComponent*> ULimbManagerComponent::GetSlots() const
@@ -626,7 +694,7 @@ TArray<ULimbSlotComponent*> ULimbManagerComponent::GetSlots() const
 
 bool ULimbManagerComponent::BeginLimbUpgrade()
 {
-    return OpenUpgrade(GenerateLimbOptions());
+    return OpenUpgrade(bUseManualLimbCampaign ? GetLimbInventory() : GenerateLimbOptions());
 }
 
 bool ULimbManagerComponent::OpenUpgrade(TArray<FLimbData> NewOptions)
@@ -730,6 +798,7 @@ bool ULimbManagerComponent::ConfirmPlacement()
     {
         return false;
     }
+    CampaignInventory.Remove(Data.RunInstanceId);
     PreviewMesh = nullptr;
     if (IsValid(PendingPickup))
     {
@@ -737,12 +806,17 @@ bool ULimbManagerComponent::ConfirmPlacement()
         PendingPickup->Destroy();
     }
     FinishUpgrade(true, LimbId);
+    if (bUseManualLimbCampaign)
+    {
+        CheckCampaignGrowth();
+        OnCampaignChanged.Broadcast();
+    }
     return true;
 }
 
 bool ULimbManagerComponent::PlaceSelectedLimbInEmptySlot(FName SlotId)
 {
-    if (bEnablePrototypePickup)
+    if (bEnablePrototypePickup || bUseManualLimbCampaign)
     {
         return PreviewLimb(SlotId) && ConfirmPlacement();
     }
@@ -906,7 +980,11 @@ bool ULimbManagerComponent::MountLimb(const FLimbData& Data, FName SlotId, UMesh
             return false;
         }
         const FBoxSphereBounds Bounds = Old->Mesh->Bounds;
-        if (!SpawnDroppedLimb(Old->Data, Old->Mesh->GetComponentTransform(), Bounds.Origin,
+        if (bUseManualLimbCampaign && !Old->Data.RunInstanceId.IsNone())
+        {
+            CampaignInventory.Add(Old->Data.RunInstanceId, Old->Data);
+        }
+        else if (!SpawnDroppedLimb(Old->Data, Old->Mesh->GetComponentTransform(), Bounds.Origin,
             FMath::Clamp(Bounds.BoxExtent.Z, 5.f, 22.f)))
         {
             return false;
@@ -940,6 +1018,12 @@ bool ULimbManagerComponent::AttachLimb(const FLimbData& Data, FName SlotId)
         ClearPreview();
     }
     RecalculateCharacterStats();
+    if (bUseManualLimbCampaign)
+    {
+        CampaignInventory.Remove(Data.RunInstanceId);
+        CheckCampaignGrowth();
+        OnCampaignChanged.Broadcast();
+    }
     OnUpgradeChanged.Broadcast();
     return true;
 }
@@ -959,6 +1043,10 @@ void ULimbManagerComponent::DestroyMountedLimb(FName SlotId)
 
 bool ULimbManagerComponent::RemoveLimb(FName SlotId)
 {
+    if (bUseManualLimbCampaign && bUpgradeOpen)
+    {
+        return false;
+    }
     if (!IsSlotOccupied(SlotId))
     {
         return false;
@@ -975,6 +1063,31 @@ void ULimbManagerComponent::DropPrototypeSlot(int32 Index)
     if (Available.IsValidIndex(Index))
     {
         DropLimb(Available[Index]->GetRuntimeId());
+    }
+}
+
+void ULimbManagerComponent::ReturnPrototypeSlot(int32 Index)
+{
+    const TArray<ULimbSlotComponent*> Available = GetSlots();
+    if (Available.IsValidIndex(Index))
+    {
+        ReturnLimbToInventory(Available[Index]->GetRuntimeId());
+    }
+}
+
+void ULimbManagerComponent::CampaignJump()
+{
+    if (ACharacter* Character = Cast<ACharacter>(GetOwner()); Character && Character->GetCharacterMovement()->JumpZVelocity > 0.f)
+    {
+        Character->Jump();
+    }
+}
+
+void ULimbManagerComponent::StopCampaignJump()
+{
+    if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
+    {
+        Character->StopJumping();
     }
 }
 
@@ -1034,6 +1147,10 @@ bool ULimbManagerComponent::SpawnDroppedLimb(const FLimbData& Data, const FTrans
 
 bool ULimbManagerComponent::PickUpNearestLimb()
 {
+    if (bUseManualLimbCampaign)
+    {
+        return CollectCampaignPickup();
+    }
     if (bUpgradeOpen)
     {
         return false;
@@ -1065,7 +1182,7 @@ bool ULimbManagerComponent::PickUpNearestLimb()
 
 void ULimbManagerComponent::RecalculateCharacterStats()
 {
-    const bool bEvolved = !bEnablePrototypePickup && EvolveIfReady();
+    const bool bEvolved = (bUseEncounterLifeForms || !bEnablePrototypePickup) && !bUseManualLimbCampaign && EvolveIfReady();
     CurrentModifiers = FLimbStats();
     for (const auto& Pair : AttachedLimbs)
     {
@@ -1073,6 +1190,10 @@ void ULimbManagerComponent::RecalculateCharacterStats()
     }
     if (ACharacter* Character = Cast<ACharacter>(GetOwner()))
     {
+        if (!bUseManualLimbCampaign && !bUseEncounterLifeForms)
+        {
+            UpdateLegClearance(*Character);
+        }
         if (UCharacterMovementComponent* Movement = Character->GetCharacterMovement())
         {
             const float BaseSpeed = Movement->MaxWalkSpeed - AppliedSpeedBonus;

@@ -4,6 +4,8 @@
 #include "Components/ActorComponent.h"
 #include "Engine/EngineBaseTypes.h"
 #include "LimbTypes.h"
+#include "LimbCampaign.h"
+#include "TimerManager.h"
 #include "LimbManagerComponent.generated.h"
 
 class APlayerController;
@@ -129,6 +131,22 @@ public:
     UPROPERTY(BlueprintAssignable, Category="Limb") FLimbUpgradeFinished OnUpgradeFinished;
     UPROPERTY(BlueprintAssignable, Category="Limb") FLimbUpgradeChanged OnUpgradeChanged;
     UPROPERTY(BlueprintAssignable, Category="Limb|Evolution") FLimbFormEvolved OnFormEvolved;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Campaign") bool bUseManualLimbCampaign = false;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Campaign") TArray<TObjectPtr<ULimbFormData>> CampaignForms;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Limb|Campaign", meta=(ClampMin="1")) float CampaignGrowthMultiplier = 1.05f;
+    UPROPERTY(BlueprintReadOnly, Category="Limb|Campaign") ELimbLifeForm ActiveLifeForm = ELimbLifeForm::Axolotl;
+    UPROPERTY(BlueprintReadOnly, Category="Limb|Campaign") int32 GrowthCount = 0;
+    UPROPERTY(BlueprintReadOnly, Category="Limb|Campaign") FGuid CampaignRunId;
+    UPROPERTY(BlueprintReadOnly, Category="Limb|Campaign") bool bCampaignComplete = false;
+    UPROPERTY(BlueprintAssignable, Category="Limb|Campaign") FLimbUpgradeChanged OnCampaignChanged;
+    UFUNCTION(BlueprintPure, Category="Limb|Campaign") FLimbStageProgress GetStageProgress(ELimbLifeForm Form) const;
+    UFUNCTION(BlueprintPure, Category="Limb|Campaign") TArray<FLimbData> GetLimbInventory() const;
+    UFUNCTION(BlueprintPure, Category="Limb|Campaign") TMap<ELimbType, int32> GetRunHistory() const { return RunHistory; }
+    UFUNCTION(BlueprintCallable, Category="Limb|Campaign") bool ReturnLimbToInventory(FName SlotId);
+    UFUNCTION(BlueprintCallable, Category="Limb|Campaign") bool TryAdvanceLifeForm();
+    bool EnableEncounterLifeForms();
+    UFUNCTION(BlueprintPure, Category="Limb|Evolution") FText GetLifeFormDisplayName() const;
+    UFUNCTION(BlueprintPure, Category="Limb|Campaign") FText GetCampaignHUDText() const;
     UPROPERTY(BlueprintAssignable, Category="Limb") FLimbUpgradeChanged OnAllSlotsFilled;
 
     UFUNCTION(BlueprintCallable, Category="Limb") bool BeginLimbUpgrade();
@@ -162,6 +180,7 @@ public:
     UFUNCTION(BlueprintPure, Category="Limb") FLimbStats GetLimbModifiers() const { return CurrentModifiers; }
     UFUNCTION(BlueprintPure, Category="Limb") bool IsUpgradeOpen() const { return bUpgradeOpen; }
     UFUNCTION(BlueprintPure, Category="Limb") TArray<FLimbData> GetCurrentOptions() const { return Options; }
+    TArray<UMeshComponent*> GetActiveFormPreviewMeshes() const;
     UFUNCTION(BlueprintPure, Category="Limb") int32 GetSelectedOption() const { return SelectedOption; }
     UFUNCTION(BlueprintPure, Category="Limb") FName GetPreviewSlot() const { return PreviewSlot; }
 
@@ -172,6 +191,37 @@ protected:
 
 private:
     friend class ULimbSlotComponent;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FLimbCampaignWorldTest;
+    friend class FCrabLimbAssetsTest;
+#endif
+    UPROPERTY() TMap<FName, FLimbData> CampaignInventory;
+    UPROPERTY() TMap<FName, ELimbLifeForm> CollectedPickupForms;
+    UPROPERTY() TMap<ELimbLifeForm, FLimbStageProgress> StageProgress;
+    UPROPERTY() TMap<ELimbType, int32> RunHistory;
+    UPROPERTY() TArray<TWeakObjectPtr<ALimbPickup>> AuthoredPickups;
+    TSet<FName> SeenPickupIds;
+    TSet<FName> CollectedPickupIds;
+    TWeakObjectPtr<ALimbPickup> NearbyAuthoredPickup;
+    FTimerHandle PickupRefreshTimer;
+    bool bNearDroppedCampaignLimb = false;
+    bool bUseEncounterLifeForms = false;
+    float EncounterBaseCapsuleRadius = 0.f;
+    TSharedPtr<struct FStreamableHandle> NextEncounterFormLoad;
+    FTimerHandle GrowthTimer;
+    float CampaignScale = 1.f;
+    float GrowthStartScale = 1.f;
+    float GrowthTargetScale = 1.f;
+    double GrowthStartTime = 0.;
+    void BeginManualLimbCampaign();
+    void RefreshNearbyAuthoredPickup();
+    void UpdateAuthoredPickupVisibility();
+    bool CollectCampaignPickup();
+    void CheckCampaignGrowth();
+    void UpdateCampaignGrowth();
+    bool ApplyCampaignForm(const ULimbFormData& Form);
+    const ULimbFormData* FindEncounterForm(ELimbLifeForm Form) const;
+    void PreloadNextEncounterForm();
     UPROPERTY() TMap<FName, TObjectPtr<ULimbSlotComponent>> Slots;
     UPROPERTY() TMap<FName, FAttachedLimb> AttachedLimbs;
     UPROPERTY() TMap<TObjectPtr<AActor>, FLimbData> DroppedLimbs;
@@ -215,8 +265,11 @@ private:
     FName FindFusionDestination(const FLimbData& Result, ELimbType Source, int32 MountedNeeded) const;
     bool IsCompatible(const FLimbData& Data, FName SlotId) const;
     void DropPrototypeSlot(int32 Index);
+    void ReturnPrototypeSlot(int32 Index);
     void TriggerPrototypePickup();
     void MoveWithKeyboard();
+    void CampaignJump();
+    void StopCampaignJump();
     bool SpawnDroppedLimb(const FLimbData& Data, const FTransform& VisualTransform, FVector Center, float Radius);
     bool OpenUpgrade(TArray<FLimbData> NewOptions);
     void SetLimbCountPlayer(ULocalPlayer* Player);

@@ -9,6 +9,10 @@
 
 int32 ULimbManagerComponent::GetCollectedLimbCount(ELimbType Type) const
 {
+    if (bUseManualLimbCampaign)
+    {
+        return RunHistory.FindRef(Type);
+    }
     return CollectedLimbs.FindRef(Type);
 }
 
@@ -17,6 +21,27 @@ bool ULimbManagerComponent::EvolveIfReady()
     if (AttachedLimbs.Num() < 5)
     {
         return false;
+    }
+
+    if (bUseEncounterLifeForms)
+    {
+        if (ActiveLifeForm == ELimbLifeForm::WaterDragon)
+        {
+            bCampaignComplete = true;
+            return false;
+        }
+        const auto Next = static_cast<ELimbLifeForm>(static_cast<int32>(ActiveLifeForm) + 1);
+        const ULimbFormData* Form = FindEncounterForm(Next);
+        if (!Form || !ApplyCampaignForm(*Form))
+        {
+            UE_LOG(LogTemp, Warning, TEXT("L_NPC life form %d could not be applied"), static_cast<int32>(Next));
+            return false;
+        }
+        ActiveLifeForm = Next;
+        FormLevel = static_cast<int32>(Next) + 1;
+        PreloadNextEncounterForm();
+        UE_LOG(LogTemp, Display, TEXT("L_NPC life form advanced to %d"), FormLevel);
+        return true;
     }
 
     TArray<FName> SlotsToClear;
@@ -62,6 +87,10 @@ int32 ULimbManagerComponent::CountOwnedType(ELimbType Type) const
 
 ELimbFusion ULimbManagerComponent::GetAvailableFusion() const
 {
+    if (bUseManualLimbCampaign)
+    {
+        return ELimbFusion::None;
+    }
     const auto CanFuse = [this](ELimbType Source, int32 Required, const FLimbData& Result, ELimbType ResultType)
     {
         const int32 MountedNeeded = FMath::Max(0, Required - StoredLimbs.FindRef(Source));

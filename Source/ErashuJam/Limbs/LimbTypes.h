@@ -10,7 +10,7 @@ class UTexture2D;
 class UAnimSequence;
 
 UENUM(BlueprintType)
-enum class ELimbType : uint8 { Arm, Leg, Head, Torso, Wing, DragonWing, Tail };
+enum class ELimbType : uint8 { Arm, Leg, Head, Torso, Wing, DragonWing, Tail, Claw };
 
 UENUM(BlueprintType)
 enum class ELimbRarity : uint8 { Common, Uncommon, Rare, Epic, Legendary };
@@ -49,6 +49,7 @@ struct ERASHUJAM_API FLimbData
     GENERATED_BODY()
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb") FName Id;
+    UPROPERTY(BlueprintReadOnly, Category="Limb") FName RunInstanceId;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb") FText DisplayName;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb") FText Description;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Limb") ELimbType Type = ELimbType::Arm;
