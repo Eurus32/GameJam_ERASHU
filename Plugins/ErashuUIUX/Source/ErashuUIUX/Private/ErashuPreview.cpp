@@ -237,8 +237,32 @@ void AErashuAnatomyPreview::SetLoadout(const TMap<FName, FName> &Loadout)
     }
     Capture->ClearShowOnlyComponents();
     Capture->ShowOnlyActorComponents(this);
+    FitVisibleMeshes();
     Render();
 }
+
+void AErashuAnatomyPreview::FitVisibleMeshes()
+{
+    const FVector Center = GetActorTransform().TransformPosition(FVector(0, 0, 100));
+    double Radius = 0.;
+    TInlineComponentArray<UMeshComponent*> Meshes(this);
+    for (const UMeshComponent* Mesh : Meshes)
+    {
+        if (Mesh->IsVisible() && !Mesh->bHiddenInGame)
+        {
+            const FBoxSphereBounds Bounds = Mesh->CalcBounds(Mesh->GetComponentTransform());
+            Radius = FMath::Max(Radius, FVector::Distance(Bounds.Origin, Center) + Bounds.SphereRadius);
+        }
+    }
+    MinimumFitDistance = FMath::Max(210.f, static_cast<float>(Radius / FMath::Sin(
+        FMath::DegreesToRadians(Capture->FOVAngle * .5f)) * 1.08));
+    if (Distance < MinimumFitDistance)
+    {
+        Distance = MinimumFitDistance;
+        Orbit(0, 0);
+    }
+}
+
 void AErashuAnatomyPreview::Orbit(float DeltaYaw, float DeltaPitch)
 {
     Yaw = FMath::UnwindDegrees(Yaw + DeltaYaw);
@@ -252,14 +276,14 @@ void AErashuAnatomyPreview::Orbit(float DeltaYaw, float DeltaPitch)
 }
 void AErashuAnatomyPreview::Zoom(float Amount)
 {
-    Distance = FMath::Clamp(Distance - Amount * 22.f, 210.f, 520.f);
+    Distance = FMath::Clamp(Distance - Amount * 22.f, MinimumFitDistance, FMath::Max(520.f, MinimumFitDistance * 1.5f));
     Orbit(0, 0);
 }
 void AErashuAnatomyPreview::ResetView()
 {
     Yaw = 0;
     Pitch = 0;
-    Distance = 340;
+    Distance = FMath::Max(340.f, MinimumFitDistance);
     Orbit(0, 0);
 }
 FVector2D AErashuAnatomyPreview::ProjectMount(FName Id, FVector2D Size, bool &Visible) const
@@ -355,6 +379,7 @@ void AErashuAnatomyPreview::SnapshotActor(AActor *Source, const TArray<TWeakObje
     }
     Capture->ClearShowOnlyComponents();
     Capture->ShowOnlyActorComponents(this);
+    FitVisibleMeshes();
     Render();
 }
 
