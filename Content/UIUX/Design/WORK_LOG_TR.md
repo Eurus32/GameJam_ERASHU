@@ -166,3 +166,14 @@
 - Ekibin 38cb84e commitindeki yalnızca LimbManagerComponent.cpp farkı üç yönlü geri getirildi. Main üzerinde sonradan eklenen GetAttackRangeText, UpdateLegClearance ve ilgili çağrılar korundu. Yeni varlıklar/geçmiş silinmedi; force push kullanılmadı.
 - AxolotlCombinations fixture'ı gerçek aksolotlun toplama moduna ayarlandı; arena evrimi davranışı değiştirilmedi. Derleme başarılı; 6 Editor otomasyon testi, 7.776 aksolotl kombinasyonu ve 11 gerçek oyun akışı kontrolü geçti. Önceden kaydedilmiş Python NullRHI kapanış hatası oyun akışı sonucundan ayrı tutulur.
 - Yedek: /home/eurus/.local/share/erashu-uiux-history/20261212-152252-main-working-repair/. Tema çalışması ayrı PondTheme worktree'sinde, bu onarıma dahil değil. Açık Stable editörü ayrı 86b6c18 sürümünde kalır.
+
+## Eksik Parça gölet teması ve yeni karakter bağlantısı — 2026-12-12
+
+- Kullanıcının aksolotl/gölet referansına göre krem/mercan/teal palet, yuvarlak düğmeler, Nunito yazı tipi, yeni baş/kol/bacak ikonları ve yazısız menü illüstrasyonu eklendi. Görseller imagegen ile üretildi, font OFL lisansı SourceArt altındadır.
+- Tema menüsü mevcut Navigate/ShowScreen ve CommonUI giriş yönlendirmesini kullanır. Ana menü, duraklatma, tur sonu, çıkış/ana menü onayı, ayrıntılı ayarlar, gerçek can ve XP gösterimi temaya uyarlandı. İki aşamalı uzuv/soket halkası ve aynı pin/numara geometrisi korunur.
+- Yeni L_Semender levellistede olmadığından eski UI görünüyordu. UI world subsystem bu mapte de mevcut player/limb manager'a bağlanır; karşılaşma gerekliliği kaldırıldı. Karşılaşma/sağlık yoksa oyun aktörü eklenmez, can/XP uydurulmaz; level/Config değiştirilmedi.
+- Aksolotlun toplama modundaki dolu soket değişimi mevcut SelectLimb/PreviewLimb/ConfirmPlacement yolunu kullanır. Eski parçanın düşürülmesi gameplay tarafından yapılır. Arena modundaki korumalı ekleme akışı aynı kalır.
+- Hover yalnızca yeni draft parçasını çizer; eski envanter yeniden kopyalanıp üst üste çizilmez. Değişecek parçanın sadece önizleme kopyası gizlenir. Kaynak mesh görünürlüğü ve veri varlıklarına yazılmaz. Skeletal attachment bone pivotu gameplay ile aynı referans transformundan okunur.
+- İzolasyon: Main onarımı 8dda85d ile ayrı yapıldı. Tema çalışması PondTheme worktree'sinde tamamlandı; Stable 86b6c18 kopyası korunur. Tema yeni native varlıkları mevcut CookDependencies listesiyle erişilebilir; Windows/Shipping testi yapılmadı.
+- Linux Development Editor derlemesi başarılı. Eski arena için 11 gerçek oyun akışı kontrolü, yeni aksolotl leveli için menü/katalog/iki seçim/dolu sokete gerçek takma kontrolleri geçti. GPU ekran görüntüleri gerçek oyunda RenderOffscreen + shot showui ile alındı; açık Stable editörüne dokunmadan görsel kontrol yapıldı. Önceden kaydedilmiş NullRHI Python kapanış sorunu işlevsel sonuçlardan ayrı tutulur.
+- Mesaj yedeği: /home/eurus/.local/share/erashu-uiux-history/20261212-150649-pond-theme/. Kullanım: Content/UIUX/PondTheme/README_TR.md.

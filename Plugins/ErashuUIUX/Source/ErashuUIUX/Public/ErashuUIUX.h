@@ -154,6 +154,8 @@ class ERASHUUIUX_API AErashuAnatomyPreview : public AActor
     void InitializePreview(UErashuAnatomyDefinition *Data);
     void SetLoadout(const TMap<FName, FName> &Loadout);
     void SnapshotActor(AActor *Source);
+    void ResetSnapshotVisibility();
+    void HideSnapshotPart(FName SourceComponent);
     void Orbit(float DeltaYaw, float DeltaPitch);
     void Zoom(float Amount);
     void ResetView();
@@ -166,11 +168,14 @@ class ERASHUUIUX_API AErashuAnatomyPreview : public AActor
   private:
     UPROPERTY() TArray<TObjectPtr<UActorComponent>> GeneratedComponents;
     UPROPERTY() TArray<TObjectPtr<UActorComponent>> SnapshotComponents;
+    UPROPERTY() TMap<FName, TObjectPtr<USceneComponent>> SnapshotByName;
     void AddPart(USceneComponent *Parent, FVector Start, FVector End, float Radius, bool bMetal = false);
     void ClearModules();
 };
 class SErashuSettingsPanel;
 class SErashuAssemblyPanel;
+class SErashuPondMenu;
+class UNativeWidgetHost;
 UCLASS()
 class ERASHUUIUX_API UErashuSettingsPanel : public UUserWidget
 {
@@ -245,8 +250,11 @@ class ERASHUUIUX_API UErashuWorkbenchOverlay : public UUserWidget
     virtual void NativeTick(const FGeometry &Geometry, float Delta) override;
     virtual FReply NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
     virtual void NativeDestruct() override;
+    virtual void ReleaseSlateResources(bool bReleaseChildren) override;
 
   private:
+    UPROPERTY(Transient) TObjectPtr<UNativeWidgetHost> PondMenuHost;
+    TSharedPtr<SErashuPondMenu> PondMenu;
     int32 LastScreen = -1;
     float FocusDelay = 0;
     void Back();

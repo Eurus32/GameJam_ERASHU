@@ -88,7 +88,7 @@ class ERASHUUIINTEGRATION_API AErashuLiveUI : public AActor
     UFUNCTION(BlueprintPure) bool HasRuntimeRemap(FKey Original, FKey Remapped) const;
     UFUNCTION(BlueprintPure) bool IsConnected() const
     {
-        return Limbs.IsValid() && Encounter.IsValid();
+        return Limbs.IsValid() && Overlay != nullptr;
     }
     UPROPERTY(Transient) TArray<TObjectPtr<UObject>> CookDependencies;
 

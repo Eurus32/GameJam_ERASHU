@@ -249,6 +249,7 @@ void AErashuAnatomyPreview::SnapshotActor(AActor *Source)
         if (C)
             C->DestroyComponent();
     SnapshotComponents.Empty();
+    SnapshotByName.Empty();
     TInlineComponentArray<UMeshComponent *> Meshes(Source);
     for (auto *Original : Meshes)
     {
@@ -283,8 +284,22 @@ void AErashuAnatomyPreview::SnapshotActor(AActor *Source)
         Copy->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Copy->RegisterComponent();
         SnapshotComponents.Add(Copy);
+        SnapshotByName.Add(Original->GetFName(), Copy);
     }
     Capture->ClearShowOnlyComponents();
     Capture->ShowOnlyActorComponents(this);
     Render();
+}
+
+void AErashuAnatomyPreview::ResetSnapshotVisibility()
+{
+    for (auto &Pair : SnapshotByName)
+        if (Pair.Value)
+            Pair.Value->SetVisibility(true);
+}
+void AErashuAnatomyPreview::HideSnapshotPart(FName SourceComponent)
+{
+    if (auto *Part = SnapshotByName.Find(SourceComponent))
+        if (*Part)
+            (*Part)->SetVisibility(false);
 }

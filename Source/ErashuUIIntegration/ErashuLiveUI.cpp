@@ -1,4 +1,5 @@
 #include "ErashuLiveUI.h"
+#include "ErashuPondStyle.h"
 #include "ErashuLimbWheel.h"
 #include "Fonts/FontMeasure.h"
 #include "Modules/ModuleManager.h"
@@ -20,6 +21,7 @@
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Engine/Font.h"
+#include "Engine/SkeletalMesh.h"
 #include "Components/TextBlock.h"
 #include "Components/RichTextBlock.h"
 #include "Components/Image.h"
@@ -82,6 +84,16 @@ FString TypeName(ELimbType T)
 FText SlotName(FName Id)
 {
     FString S = Id.ToString();
+    if (S == "Head")
+        return FText::FromString(TEXT("Baş"));
+    if (S == "FrontLeft")
+        return FText::FromString(TEXT("Sol ön"));
+    if (S == "FrontRight")
+        return FText::FromString(TEXT("Sağ ön"));
+    if (S == "RearLeft")
+        return FText::FromString(TEXT("Sol arka"));
+    if (S == "RearRight")
+        return FText::FromString(TEXT("Sağ arka"));
     return FText::FromString(S.Contains("Shoulder_L")   ? TEXT("Sol omuz")
                              : S.Contains("Shoulder_R") ? TEXT("Sağ omuz")
                              : S.Contains("Bottom_L")   ? TEXT("Sol alt")
@@ -106,6 +118,21 @@ FErashuLimbDefinition Definition(const FLimbData &D, bool Selectable)
     L.SkeletalMesh = D.SkeletalMesh;
     L.StaticMesh = D.SkeletalMesh ? nullptr : D.StaticMesh.Get();
     L.RelativeTransform = D.AttachmentTransform;
+    if (D.SkeletalMesh && !D.AttachmentBone.IsNone())
+    {
+        const auto &Skeleton = D.SkeletalMesh->GetRefSkeleton();
+        int32 Index = Skeleton.FindBoneIndex(D.AttachmentBone);
+        if (Index != INDEX_NONE)
+        {
+            FTransform Anchor = FTransform::Identity;
+            while (Index != INDEX_NONE)
+            {
+                Anchor *= Skeleton.GetRefBonePose()[Index];
+                Index = Skeleton.GetParentIndex(Index);
+            }
+            L.RelativeTransform = Anchor.Inverse() * D.AttachmentTransform;
+        }
+    }
     L.bSelectable = Selectable;
     return L;
 }
@@ -221,9 +248,10 @@ TSharedRef<SWidget> UErashuLiveLimbWidget::RebuildWidget()
         UTexture2D *Icon = Option.Icon;
         if (!Icon)
         {
-            const TCHAR *Path = Option.Type == ELimbType::Arm   ? TEXT("/Game/UIUX/Revision2/Art/T_Arm.T_Arm")
-                                : Option.Type == ELimbType::Leg ? TEXT("/Game/UIUX/Revision2/Art/T_Leg.T_Leg")
-                                                                : TEXT("/Game/UIUX/Revision2/Art/T_Shell.T_Shell");
+            const TCHAR *Path = Option.Type == ELimbType::Arm ? TEXT("/Game/UIUX/PondTheme/Art/T_Arm.T_Arm")
+                                : Option.Type == ELimbType::Leg
+                                    ? TEXT("/Game/UIUX/PondTheme/Art/T_Leg.T_Leg")
+                                    : TEXT("/Game/UIUX/PondTheme/Art/T_AxolotlHead.T_AxolotlHead");
             Icon = LoadObject<UTexture2D>(nullptr, Path);
         }
         RadialIcons.Add(Icon);
@@ -385,15 +413,25 @@ FString UErashuLiveLimbWidget::GetRadialStatus() const
 }
 void UErashuLiveLimbWidget::HoverRadial(int32 I)
 {
+    if (RadialHover == I)
+        return;
     RadialHover = I;
     if (!Assembly || !Assembly->Preview || RadialStage != 1)
         return;
-    auto Loadout = Assembly->InitialLoadout;
-    auto O = Manager ? Manager->GetCurrentOptions() : TArray<FLimbData>();
-    if (O.IsValidIndex(RadialChoice) && CanChooseRadial(I))
-        Loadout.Add(Assembly->SessionDefinition->Mounts[I].Id, O[RadialChoice].Id);
-    Assembly->Preview->SetLoadout(Loadout);
+    Assembly->Preview->ResetSnapshotVisibility();
+    TMap<FName, FName> Draft;
+    auto Options = Manager ? Manager->GetCurrentOptions() : TArray<FLimbData>();
+    if (Options.IsValidIndex(RadialChoice) && CanChooseRadial(I))
+    {
+        FName Slot = GetRadialSocket(I);
+        const auto Existing = Live::Attached(Manager);
+        if (const auto *Old = Existing.Find(Slot); Old && Old->Mesh)
+            Assembly->Preview->HideSnapshotPart(Old->Mesh->GetFName());
+        Draft.Add(Slot, Options[RadialChoice].Id);
+    }
+    Assembly->Preview->SetLoadout(Draft);
 }
+
 bool UErashuLiveLimbWidget::ChooseRadial(int32 I)
 {
     if (!IsActivated() || !Manager || !Assembly || Assembly->HasOpenDialog())
@@ -416,6 +454,12 @@ bool UErashuLiveLimbWidget::ChooseRadial(int32 I)
     }
     if (RadialChoice == Manager->GetCurrentOptions().Num())
         return ConfirmFusion();
+    if (Manager->bEnablePrototypePickup)
+    {
+        TGuardValue<bool> Guard(bCommitting, true);
+        FName SlotId = GetRadialSocket(I);
+        return Manager->SelectLimb(RadialChoice) && Manager->PreviewLimb(SlotId) && Manager->ConfirmPlacement();
+    }
     auto Draft = Assembly->InitialLoadout;
     Draft.Add(Assembly->SessionDefinition->Mounts[I].Id, Manager->GetCurrentOptions()[RadialChoice].Id);
     FText Error;
@@ -522,7 +566,11 @@ bool UErashuLiveLimbWidget::RequestBack()
         RadialError.Empty();
         if (Assembly) {
             Assembly->UndoSession();
-            if (Assembly->Preview) Assembly->Preview->SetLoadout(Assembly->InitialLoadout);
+            if (Assembly->Preview)
+            {
+                Assembly->Preview->ResetSnapshotVisibility();
+                Assembly->Preview->SetLoadout({});
+            }
         }
         if (Manager)
             Manager->BackToOptions();
@@ -570,8 +618,6 @@ void AErashuLiveUI::Connect()
         return;
     TActorIterator<AEnemyEncounter> It(GetWorld());
     AEnemyEncounter *E = It ? *It : nullptr;
-    if (!E)
-        return;
     auto *L = PC->GetPawn()->FindComponentByClass<ULimbManagerComponent>();
     if (!L)
         return;
@@ -581,10 +627,13 @@ void AErashuLiveUI::Connect()
     Encounter = E;
     PreviousUpgradeClass = L->UpgradeWidgetClass;
     L->UpgradeWidgetClass = UErashuLiveLimbWidget::StaticClass();
-    OriginalDamage = E->EnemyDamage;
+    OriginalDamage = E ? E->EnemyDamage : 0;
     L->OnUpgradeFinished.AddDynamic(this, &ThisClass::UpgradeFinished);
-    E->OnProgressChanged.AddDynamic(this, &ThisClass::Progress);
-    E->OnPlayerDefeated.AddDynamic(this, &ThisClass::Defeated);
+    if (E)
+    {
+        E->OnProgressChanged.AddDynamic(this, &ThisClass::Progress);
+        E->OnPlayerDefeated.AddDynamic(this, &ThisClass::Defeated);
+    }
     auto *Preferences = GetGameInstance()->GetSubsystem<UErashuUISubsystem>();
     Preferences->OnSettingsApplied.AddDynamic(this, &ThisClass::SettingsApplied);
     Overlay = CreateWidget<UErashuWorkbenchOverlay>(PC);
@@ -615,6 +664,11 @@ void AErashuLiveUI::Connect()
     SetMenuMode(true);
     LastPage = 0;
     UpdateHUD();
+    if (!E)
+        if (auto *HUD = Cast<UUserWidget>(Overlay->Legacy->GetWidgetFromName("HUD")))
+            for (FName Name : {"LevelText", "XPFill", "XPLabel", "PondXPTrack"})
+                if (auto *Item = HUD->GetWidgetFromName(Name))
+                    Item->SetVisibility(ESlateVisibility::Collapsed);
     if (Preferences->bResumeAfterTravel)
     {
         Preferences->bResumeAfterTravel = false;
@@ -681,9 +735,11 @@ void AErashuLiveUI::Progress(int32 Level, int32 XP, int32 Required)
     if (!Overlay)
         return;
     auto *H = Cast<UUserWidget>(Overlay->Legacy->GetWidgetFromName("HUD"));
-    Live::Text(H, "LevelText", FString::Printf(TEXT("SEVİYE %02d"), Level));
+    Live::Text(H, "LevelText", FString::Printf(TEXT("Seviye %d"), Level));
     Live::Text(H, "XPLabel", FString::Printf(TEXT("%d / %d XP"), XP, Required));
     Live::Number(H, "XPGoal", Required > 0 ? double(XP) / Required : 0);
+    if (auto *Bar = Cast<UProgressBar>(H->GetWidgetFromName("PondXPFill")))
+        Bar->SetPercent(Required > 0 ? FMath::Clamp(float(XP) / Required, 0.f, 1.f) : 0);
 }
 void AErashuLiveUI::Defeated()
 {
@@ -784,8 +840,8 @@ void AErashuLiveUI::BuildPlayerHealthHUD()
 
     UWidgetTree *Tree = HUD->WidgetTree;
     PlayerHealthPanel = Tree->ConstructWidget<UBorder>(UBorder::StaticClass(), "PlayerHealthPanel");
-    PlayerHealthPanel->SetBrush(FSlateRoundedBoxBrush(FLinearColor(FColor(15, 22, 23, 246)), 8.f,
-                                                    FLinearColor(FColor(112, 91, 65)), 1.f));
+    PlayerHealthPanel->SetBrush(FSlateRoundedBoxBrush(ErashuPond::Forest().CopyWithNewOpacity(.95), 22.f,
+                                                      ErashuPond::Mint().CopyWithNewOpacity(.55), 2.f));
     PlayerHealthPanel->SetPadding(FMargin(14.f, 9.f));
     PlayerHealthPanel->SetVisibility(ESlateVisibility::Collapsed);
     PlayerHealthPanel->SetRenderTransformPivot(FVector2D::ZeroVector);
@@ -793,34 +849,107 @@ void AErashuLiveUI::BuildPlayerHealthHUD()
     PlayerHealthPanel->SetRenderScale(FVector2D(Preferences->Committed.HudScale));
 
     auto *Position = Canvas->AddChildToCanvas(PlayerHealthPanel);
-    Position->SetPosition(FVector2D(72, 56));
-    Position->SetSize(FVector2D(312, 70));
+    Position->SetPosition(FVector2D(32, 32));
+    Position->SetSize(FVector2D(390, 98));
     Position->SetZOrder(5);
 
     auto *Column = Tree->ConstructWidget<UVerticalBox>();
-    PlayerHealthPanel->SetContent(Column);
+    auto *Row = Tree->ConstructWidget<UHorizontalBox>();
+    PlayerHealthPanel->SetContent(Row);
+    auto *Icon = Tree->ConstructWidget<UImage>();
+    Icon->SetBrushFromTexture(
+        LoadObject<UTexture2D>(nullptr, TEXT("/Game/UIUX/PondTheme/Art/T_AxolotlHead.T_AxolotlHead")));
+    auto *Portrait = Tree->ConstructWidget<USizeBox>();
+    Portrait->SetWidthOverride(85);
+    Portrait->SetHeightOverride(64);
+    Portrait->SetContent(Icon);
+    Row->AddChildToHorizontalBox(Portrait)->SetPadding(FMargin(0, 0, 12, 0));
+    auto *ColumnSlot = Row->AddChildToHorizontalBox(Column);
+    ColumnSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+    ColumnSlot->SetVerticalAlignment(VAlign_Center);
     auto *Header = Tree->ConstructWidget<UHorizontalBox>();
     Column->AddChildToVerticalBox(Header)->SetPadding(FMargin(0.f, 0.f, 0.f, 6.f));
 
     PlayerHealthStatus = Tree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), "PlayerHealthStatus");
-    PlayerHealthStatus->SetFont(FCoreStyle::GetDefaultFontStyle("Bold", 17));
+    PlayerHealthStatus->SetFont(ErashuPond::Font(24, true));
     Header->AddChildToHorizontalBox(PlayerHealthStatus)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
     PlayerHealthValue = Tree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), "PlayerHealthValue");
-    PlayerHealthValue->SetFont(FCoreStyle::GetDefaultFontStyle("Bold", 19));
+    PlayerHealthValue->SetFont(ErashuPond::Font(24, true));
     PlayerHealthValue->SetColorAndOpacity(FSlateColor(FLinearColor(FColor(255, 246, 224))));
     Header->AddChildToHorizontalBox(PlayerHealthValue);
 
     auto *Track = Tree->ConstructWidget<USizeBox>();
-    Track->SetHeightOverride(12.f);
+    Track->SetHeightOverride(19.f);
     Column->AddChildToVerticalBox(Track);
     PlayerHealthFill = Tree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), "PlayerHealthFill");
     FProgressBarStyle Style;
-    Style.SetBackgroundImage(FSlateColorBrush(FLinearColor(FColor(59, 43, 49))));
-    Style.SetFillImage(FSlateColorBrush(FLinearColor::White));
+    Style.SetBackgroundImage(FSlateRoundedBoxBrush(ErashuPond::Color(TEXT("396467")), 10.f));
+    Style.SetFillImage(FSlateRoundedBoxBrush(FLinearColor::White, 10.f));
     PlayerHealthFill->SetWidgetStyle(Style);
     PlayerHealthFill->SetBorderPadding(FVector2D::ZeroVector);
     Track->SetContent(PlayerHealthFill);
 
+    auto *XPTrack = Tree->ConstructWidget<UBorder>(UBorder::StaticClass(), "PondXPTrack");
+    XPTrack->SetBrush(
+        FSlateRoundedBoxBrush(ErashuPond::Forest(), 11.f, ErashuPond::Mint().CopyWithNewOpacity(.6), 1.f));
+    XPTrack->SetPadding(2);
+    auto *XPSlot = Canvas->AddChildToCanvas(XPTrack);
+    XPSlot->SetPosition(FVector2D(795, 108));
+    XPSlot->SetSize(FVector2D(330, 22));
+    auto *XP = Tree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), "PondXPFill");
+    FProgressBarStyle XPStyle;
+    XPStyle.SetBackgroundImage(FSlateColorBrush(FLinearColor::Transparent));
+    XPStyle.SetFillImage(FSlateRoundedBoxBrush(FLinearColor::White, 9.f));
+    XP->SetWidgetStyle(XPStyle);
+    XP->SetFillColorAndOpacity(ErashuPond::Mint());
+    XP->SetBorderPadding(FVector2D::ZeroVector);
+    XPTrack->SetContent(XP);
+    if (auto *Old = HUD->GetWidgetFromName("XPFill"))
+        Old->SetVisibility(ESlateVisibility::Collapsed);
+    if(auto* Label=HUD->GetWidgetFromName("XPLabel")){
+        if(auto* Slot=Cast<UCanvasPanelSlot>(Label->Slot)){Slot->SetAutoSize(false);Slot->SetPosition(FVector2D(795,142));Slot->SetSize(FVector2D(330,30));}
+        if(auto* Text=Cast<UTextBlock>(Label))Text->SetJustification(ETextJustify::Center);
+        if(auto* Text=Cast<URichTextBlock>(Label))Text->SetJustification(ETextJustify::Center);
+    }
+    auto *LimbPanel = Tree->ConstructWidget<UBorder>(UBorder::StaticClass(), "PondLimbPanel");
+    LimbPanel->SetBrush(FSlateRoundedBoxBrush(ErashuPond::Forest().CopyWithNewOpacity(.94), 20.f,
+                                              ErashuPond::Mint().CopyWithNewOpacity(.35), 1.f));
+    auto *LimbPanelSlot = Canvas->AddChildToCanvas(LimbPanel);
+    LimbPanelSlot->SetPosition(FVector2D(1328, 905));
+    LimbPanelSlot->SetSize(FVector2D(512, 145));
+    LimbPanelSlot->SetZOrder(-1);
+    if (auto *Old = HUD->GetWidgetFromName("LimbBack"))
+        Old->SetVisibility(ESlateVisibility::Collapsed);
+    TArray<UWidget *> ThemeWidgets;
+    Tree->GetAllWidgets(ThemeWidgets);
+    for (auto *W : ThemeWidgets)
+    {
+        if (auto *Text = Cast<UTextBlock>(W))
+        {
+            auto Info = Text->GetFont();
+            Text->SetFont(ErashuPond::Font(Info.Size, true));
+            Text->SetColorAndOpacity(ErashuPond::Cream());
+        }
+        if (auto *Rich = Cast<URichTextBlock>(W))
+        {
+            Rich->SetDefaultFont(ErashuPond::Font(Rich->GetName() == "LevelText" ? 34 : 20, true));
+            Rich->SetDefaultColorAndOpacity(ErashuPond::Cream());
+        }
+        if (auto *Image = Cast<UImage>(W))
+        {
+            FString Name = Image->GetName();
+            if (Name == "XPFill")
+                Image->SetColorAndOpacity(ErashuPond::Mint());
+            if (Name == "Slot0")
+                Image->SetBrushFromTexture(
+                    LoadObject<UTexture2D>(nullptr, TEXT("/Game/UIUX/PondTheme/Art/T_AxolotlHead.T_AxolotlHead")));
+            if (Name == "LimbBack")
+            {
+                Image->SetBrush(FSlateRoundedBoxBrush(ErashuPond::Forest().CopyWithNewOpacity(.92), 20.f,
+                                                      ErashuPond::Mint().CopyWithNewOpacity(.35), 1.f));
+            }
+        }
+    }
     for (FName Name : {"HealthBack", "HealthCaption", "HealthChip", "HealthEmblem", "HealthFill", "HealthTrail", "HealthValue"})
         if (auto *Widget = HUD->GetWidgetFromName(Name))
             Widget->SetVisibility(ESlateVisibility::Collapsed);
@@ -860,8 +989,8 @@ void AErashuLiveUI::UpdatePlayerHealth()
 
     const float Fraction = HP / Max;
     const bool bCritical = HP > 0. && Fraction <= .25f;
-    const FColor Fill = bCritical ? FColor(255, 149, 101) : FColor(220, 102, 111);
-    const FColor Label = bCritical ? FColor(255, 181, 140) : FColor(230, 207, 171);
+    const FColor Fill = bCritical ? FColor(255, 149, 101) : FColor(241, 142, 121);
+    const FColor Label = bCritical ? FColor(255, 181, 140) : FColor(255, 231, 188);
     PlayerHealthPanel->SetVisibility(ESlateVisibility::HitTestInvisible);
     PlayerHealthFill->SetPercent(Fraction);
     PlayerHealthFill->SetFillColorAndOpacity(FLinearColor(Fill));
@@ -903,8 +1032,7 @@ void AErashuLiveUI::UpdateHUD()
         if (Canvas && !H->GetWidgetFromName("BodyCaptionCounts"))
         {
             auto *T = H->WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), "BodyCaptionCounts");
-            T->SetFont(FSlateFontInfo(
-                LoadObject<UFont>(nullptr, TEXT("/Game/UIUX/Revision2/Fonts/BodySans_Font.BodySans_Font")), 16));
+            T->SetFont(ErashuPond::Font(16));
             T->SetColorAndOpacity(FSlateColor(FLinearColor(.6, .7, .66)));
             T->SetVisibility(ESlateVisibility::HitTestInvisible);
             auto *S = Canvas->AddChildToCanvas(T);
@@ -934,7 +1062,11 @@ void AErashuLiveUI::UpdateHUD()
                                                             : "T_Torso";
                 }
             Image->SetBrushFromTexture(
-                Provided ? Provided : LoadObject<UTexture2D>(nullptr, *(TEXT("/Game/UIUX/Revision2/Art/") + Icon)),
+                Provided ? Provided
+                         : LoadObject<UTexture2D>(nullptr, *(FString(Icon == "T_Arm" || Icon == "T_Leg"
+                                                                         ? TEXT("/Game/UIUX/PondTheme/Art/")
+                                                                         : TEXT("/Game/UIUX/Revision2/Art/")) +
+                                                             Icon)),
                 false);
         }
         Live::Text(H, "BodyCaption",
@@ -1104,7 +1236,8 @@ void UErashuLiveUISubsystem::OnWorldBeginPlay(UWorld &W)
     if (W.GetNetMode() == NM_DedicatedServer || W.GetNetMode() == NM_Client)
         return;
     FString N = UGameplayStatics::GetCurrentLevelName(&W);
-    if (N != "L_NPC" && N != "Lvl_TopDown" && N != "Level_TP_Beyza" && N != "L_UIUX_LiveIntegration")
+    if (N != "L_NPC" && N != "Lvl_TopDown" && N != "Level_TP_Beyza" && N != "L_UIUX_LiveIntegration" &&
+        N != "L_Semender")
         return;
     if (TActorIterator<AErashuLiveUI>(&W))
         return;
