@@ -15,7 +15,11 @@
 #include "Kismet/GameplayStatics.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "NavigationSystem.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "TimerManager.h"
+#include "UObject/ConstructorHelpers.h"
 
 namespace
 {
@@ -33,6 +37,12 @@ AEnemyEncounter::AEnemyEncounter()
 {
     PrimaryActorTick.bCanEverTick = false;
     SetCanBeDamaged(false);
+    static ConstructorHelpers::FObjectFinderOptional<UNiagaraSystem> Death(
+        TEXT("/Game/Developers/Selim/VFX/Niagara/NS_Jelly_Hit.NS_Jelly_Hit"));
+    static ConstructorHelpers::FObjectFinderOptional<UNiagaraSystem> LevelUp(
+        TEXT("/Game/Developers/Selim/VFX/Niagara/NS_Jelly_Upgrade.NS_Jelly_Upgrade"));
+    EnemyDeathEffect = Death.Get();
+    PlayerLevelUpEffect = LevelUp.Get();
     Variants = {
         { TEXT("Chaser"), 1, 1.f, 1.f, 1.f },
         { TEXT("Runner"), 2, .55f, 1.55f, .75f },
@@ -397,15 +407,31 @@ void AEnemyEncounter::HandleEnemyDeath(AActor* Enemy, AController* DamageInstiga
     Character->GetCharacterMovement()->DisableMovement();
     Character->SetActorEnableCollision(false);
     Character->SetLifeSpan(.35f);
+    if (EnemyDeathEffect && GetNetMode() != NM_DedicatedServer)
+    {
+        UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, EnemyDeathEffect, Character->GetActorLocation());
+    }
 
     const int32 Award = Player.IsValid() && DamageInstigator && DamageInstigator == Player->GetController()
         ? FMath::Max(0, ExperiencePerKill) : 0;
+    const int32 LevelBeforeAward = Level;
     Experience += Award;
     while (Experience >= RequiredExperience())
     {
         Experience -= RequiredExperience();
         ++Level;
         ++PendingUpgrades;
+    }
+    if (Level > LevelBeforeAward && PlayerLevelUpEffect && Player.IsValid() && GetNetMode() != NM_DedicatedServer)
+    {
+        const FVector Feet = Player->GetActorLocation() - FVector::UpVector * Player->GetSimpleCollisionHalfHeight();
+        if (UNiagaraComponent* Effect = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+            this, PlayerLevelUpEffect, Feet, FRotator::ZeroRotator, FVector(1.f), true, false))
+        {
+            Effect->SetForceSolo(true);
+            Effect->SetTickableWhenPaused(true);
+            Effect->Activate(true);
+        }
     }
     OnEnemyDefeated.Broadcast(Enemy, Award);
     if (Award > 0)

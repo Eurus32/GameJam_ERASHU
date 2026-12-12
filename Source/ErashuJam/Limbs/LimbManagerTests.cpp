@@ -3,8 +3,10 @@
 #include "LimbManagerComponent.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "Components/Border.h"
 #include "Components/TextBlock.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
+#include "Blueprint/WidgetTree.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
@@ -17,6 +19,7 @@
 #include "LimbUpgradeWidget.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "Widgets/SWidget.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLimbSingleTorsoTest, "ErashuJam.Limbs.SingleTorsoPlacement",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
@@ -149,14 +152,48 @@ bool FLimbJamUpgradeTest::RunTest(const FString& Parameters)
         const FKeyEvent Event(Key, FModifierKeysState(), 0u, false, 0, 0);
         return FSlateApplication::Get().ProcessKeyDownEvent(Event);
     };
+    const auto DoubleClickUpgradeButton = [World](TFunctionRef<bool(ULimbUpgradeButton*)> Match)
+    {
+        TArray<UUserWidget*> Widgets;
+        UWidgetBlueprintLibrary::GetAllWidgetsOfClass(World, Widgets, ULimbUpgradeWidget::StaticClass());
+        if (Widgets.Num() != 1 || !Widgets[0]->WidgetTree)
+        {
+            return false;
+        }
+        TArray<UWidget*> Children;
+        Widgets[0]->WidgetTree->GetAllWidgets(Children);
+        for (UWidget* Child : Children)
+        {
+            if (ULimbUpgradeButton* Button = Cast<ULimbUpgradeButton>(Child); Button && Match(Button))
+            {
+                const FPointerEvent Event(0u, FVector2D::ZeroVector, FVector2D::ZeroVector,
+                    { EKeys::LeftMouseButton }, EKeys::LeftMouseButton, 0.f, FModifierKeysState());
+                return Button->TakeWidget()->OnMouseButtonDoubleClick(FGeometry(), Event).IsEventHandled();
+            }
+        }
+        return false;
+    };
     const FName SlotId = Slots[0]->GetRuntimeId();
     const FName FifthSlotId = Slots[4]->GetRuntimeId();
-    TestTrue(TEXT("Select a card"), Manager->SelectLimb(0));
+    TestTrue(TEXT("Double-clicking a limb card opens placement"), DoubleClickUpgradeButton([](ULimbUpgradeButton* Button)
+    {
+        return Cast<UBorder>(Button->GetChildAt(0)) != nullptr;
+    }));
     TestTrue(TEXT("Mouse placement can still open a preview"), Manager->PreviewLimb(SlotId));
     TestFalse(TEXT("Preview leaves the slot empty"), Manager->IsSlotOccupied(SlotId));
     Manager->CancelPlacement();
     TestFalse(TEXT("Cancellation restores gameplay"), UGameplayStatics::IsGamePaused(World));
     TestFalse(TEXT("Cancellation leaves the slot empty"), Manager->IsSlotOccupied(SlotId));
+    TestTrue(TEXT("Open an upgrade to test mouse confirmation"), Manager->BeginLimbUpgrade());
+    TestTrue(TEXT("Select a card for mouse placement"), Manager->SelectLimb(0));
+    TestTrue(TEXT("The first click previews the target slot"), Manager->PreviewLimb(SlotId));
+    TestTrue(TEXT("Double-clicking the previewed slot confirms it"), DoubleClickUpgradeButton([SlotId](ULimbUpgradeButton* Button)
+    {
+        const UTextBlock* Label = Cast<UTextBlock>(Button->GetChildAt(0));
+        return Label && Label->GetText().ToString().Contains(SlotId.ToString());
+    }));
+    TestTrue(TEXT("Mouse confirmation equips the limb"), Manager->IsSlotOccupied(SlotId));
+    TestTrue(TEXT("Clear the mouse placement fixture"), Manager->RemoveLimb(SlotId));
     TestTrue(TEXT("Fill the fifth slot before trying its shortcut"), Manager->AttachLimb(Options[0], FifthSlotId));
 
     if (!TestTrue(TEXT("Open another upgrade"), Manager->BeginLimbUpgrade()))

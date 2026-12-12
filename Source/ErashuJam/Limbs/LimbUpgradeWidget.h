@@ -32,10 +32,16 @@ class ULimbUpgradeButton : public UButton
 
 public:
     void BindAction(TFunction<void()> InAction);
+    void BindDoubleClickAction(TFunction<void()> InAction);
+
+protected:
+    virtual TSharedRef<SWidget> RebuildWidget() override;
 
 private:
     TFunction<void()> Action;
+    TFunction<void()> DoubleClickAction;
     UFUNCTION() void RunAction();
+    FReply HandleDoubleClick(const FGeometry& Geometry, const FPointerEvent& Event);
 };
 
 UCLASS(Blueprintable)
