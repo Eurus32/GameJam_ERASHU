@@ -20,6 +20,7 @@ public:
     FEnemyHealthDamageApplied OnDamageApplied;
     bool Connect(TSubclassOf<UActorComponent> HealthClass, float MissingHealthOverride);
     void ScaleStartingHealth(float Scale);
+    void SetLimbHealthBonus(float Bonus);
     bool IsDead() const { return bDead; }
 
 protected:
@@ -29,6 +30,7 @@ private:
     UPROPERTY() TObjectPtr<UActorComponent> Health;
     TWeakObjectPtr<AController> LastDamageInstigator;
     bool bDead = false;
+    float AppliedLimbHealthBonus = 0.f;
 
     UFUNCTION() void HandleDeath();
     UFUNCTION() void HandleDamage(AActor* Actor, float Damage, const UDamageType* DamageType,

@@ -9,6 +9,7 @@
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
 #include "Sound/SoundClass.h"
+#include "Sound/SoundBase.h"
 #include "Sound/SoundWaveProcedural.h"
 #include "Styling/CoreStyle.h"
 #include "UObject/ConstructorHelpers.h"
@@ -44,6 +45,9 @@ UPondCombatFeedbackWidget::UPondCombatFeedbackWidget(const FObjectInitializer& I
     static ConstructorHelpers::FObjectFinder<USoundClass> Effects(
         TEXT("/Game/UIUX/Revision3/Audio/SC_Effects.SC_Effects"));
     EffectsClass = Effects.Object;
+    static ConstructorHelpers::FObjectFinder<USoundBase> Spit(
+        TEXT("/Game/SW_tükürük.SW_tükürük"));
+    SpitSound = Spit.Object;
     SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
@@ -84,7 +88,13 @@ void UPondCombatFeedbackWidget::PlayHitSound(bool bPlayerHit, double Now)
     {
         return;
     }
-    NextSoundAt = Now + .11;
+    NextSoundAt = Now + (bPlayerHit ? .11 : .35);
+
+    if (!bPlayerHit && SpitSound)
+    {
+        UGameplayStatics::PlaySound2D(this, SpitSound);
+        return;
+    }
 
     static const TArray<int16> PlayerSamples = MakeHitSamples(.17f, 156.f, 245.f, 4900.f);
     static const TArray<int16> EnemySamples = MakeHitSamples(.105f, 345.f, 620.f, 3700.f);
