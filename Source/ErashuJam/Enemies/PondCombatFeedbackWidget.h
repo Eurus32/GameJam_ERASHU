@@ -6,7 +6,6 @@
 #include "UObject/ObjectKey.h"
 #include "PondCombatFeedbackWidget.generated.h"
 
-class USoundClass;
 class USoundBase;
 
 UCLASS()
@@ -35,7 +34,6 @@ private:
 
     TArray<FDamageNumber> Numbers;
     FTimerHandle ClearTimer;
-    UPROPERTY() TObjectPtr<USoundClass> EffectsClass;
     UPROPERTY() TObjectPtr<USoundBase> SpitSound;
     double RecentPlayerHit = -1.;
     double NextPlayerSoundAt = 0.;
